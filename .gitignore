@@ -35,4 +35,5 @@ app/uploads/*.mp4
 app/outputs/*.mp4
 app/outputs/qa_*
 app/cookies.txt
+tests/fixtures/*.mp4
 
