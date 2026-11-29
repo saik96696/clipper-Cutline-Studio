@@ -200,6 +200,9 @@ class YouTubeDownloader:
                     'is_cached': True
                 }
 
+        if "Failed to resolve" in last_error or "nodename nor servname" in last_error:
+            last_error = "Unable to connect to YouTube (DNS/Internet resolution failed). Please check your internet connection."
+
         return {
             'success': False,
             'error': last_error
