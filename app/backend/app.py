@@ -7,6 +7,7 @@ Subtitling, and 9:16 Video Rendering.
 import os
 import sys
 import uuid
+import re
 import threading
 from typing import Dict, Any
 from flask import Flask, request, jsonify, send_from_directory, send_file
@@ -36,13 +37,62 @@ app = Flask(
 
 UPLOAD_DIR = os.path.abspath("app/uploads")
 OUTPUT_DIR = os.path.abspath("app/outputs")
+SAMPLES_DIR = os.path.abspath("app/samples")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(SAMPLES_DIR, exist_ok=True)
 
 TASKS: Dict[str, Dict[str, Any]] = {}
 
 downloader = YouTubeDownloader(download_dir=UPLOAD_DIR)
 renderer = VideoRenderer(output_dir=OUTPUT_DIR)
+
+
+def is_loopback(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+@app.before_request
+def enforce_token_if_non_loopback():
+    host = os.environ.get("HOST", "127.0.0.1")
+    if not is_loopback(host):
+        expected_token = os.environ.get("CUTLINE_TOKEN")
+        if request.method == "POST":
+            token = request.headers.get("X-Cutline-Token")
+            if not token or token != expected_token:
+                return jsonify({"success": False, "error": "Unauthorized: Missing or invalid X-Cutline-Token"}), 401
+
+
+@app.errorhandler(400)
+def handle_400(e):
+    msg = getattr(e, "description", "Bad request")
+    return jsonify({"success": False, "error": msg}), 400
+
+
+@app.errorhandler(404)
+def handle_404(e):
+    msg = getattr(e, "description", "Not found")
+    return jsonify({"success": False, "error": msg}), 404
+
+
+@app.errorhandler(405)
+def handle_405(e):
+    return jsonify({"success": False, "error": "Method not allowed"}), 405
+
+
+@app.errorhandler(413)
+def handle_413(e):
+    return jsonify({"success": False, "error": "File exceeds maximum upload size"}), 413
+
+
+@app.errorhandler(500)
+def handle_500(e):
+    return jsonify({"success": False, "error": "Internal server error"}), 500
+
+
+@app.errorhandler(Exception)
+def handle_generic_exception(e):
+    return jsonify({"success": False, "error": str(e)}), 500
 
 
 def get_retention_analyzer() -> RetentionAnalyzer:
@@ -57,6 +107,8 @@ def index():
 
 @app.route("/<path:path>")
 def static_proxy(path):
+    if path.startswith("api/"):
+        return jsonify({"success": False, "error": "API endpoint not found"}), 404
     return send_from_directory("../static", path)
 
 
@@ -67,7 +119,6 @@ def get_settings():
     return jsonify({
         "has_gemini_api_key": has_gemini,
         "has_cookies": has_cookies,
-        "cookie_path": downloader.get_cookie_file(),
         "default_max_duration": 40.0
     })
 
@@ -80,7 +131,8 @@ def save_cookies():
         return jsonify({"success": False, "error": "No cookies content provided"}), 400
 
     cookie_path = os.path.join(UPLOAD_DIR, "cookies.txt")
-    with open(cookie_path, "w", encoding="utf-8") as f:
+    fd = os.open(cookie_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w", encoding="utf-8") as f:
         f.write(cookies_content)
 
     return jsonify({"success": True, "message": "Cookies saved successfully to app/uploads/cookies.txt"})
@@ -89,12 +141,13 @@ def save_cookies():
 @app.route("/api/save-settings", methods=["POST"])
 def save_settings():
     data = request.json or {}
-    api_key = data.get("gemini_api_key", "").strip()
+    api_key = data.get("gemini_api_key", "")
+    api_key = re.sub(r'[\r\n]+', '', api_key).strip()
 
     env_path = os.path.join(WORKSPACE_DIR, ".env")
     lines = []
     if os.path.exists(env_path):
-        with open(env_path, "r") as f:
+        with open(env_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
 
     found = False
@@ -109,7 +162,8 @@ def save_settings():
     if not found:
         new_lines.append(f"GEMINI_API_KEY={api_key}\n")
 
-    with open(env_path, "w") as f:
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w", encoding="utf-8") as f:
         f.writelines(new_lines)
 
     os.environ["GEMINI_API_KEY"] = api_key
@@ -221,6 +275,35 @@ def render_short():
     layout_mode = data.get("layout_mode", "blur_bg")
     style_preset = data.get("style_preset", "beast_yellow")
 
+    video_path = None
+    if filename:
+        safe_name = os.path.basename(filename)
+        allowed_exts = ('.mp4', '.mov', '.mkv', '.webm')
+        if not any(safe_name.lower().endswith(ext) for ext in allowed_exts) or safe_name.startswith('.'):
+            return jsonify({"success": False, "error": f"Invalid video filename: {filename}"}), 400
+
+        resolved_candidates = [
+            os.path.realpath(os.path.join(UPLOAD_DIR, safe_name)),
+            os.path.realpath(os.path.join(SAMPLES_DIR, safe_name)),
+            os.path.realpath(os.path.join(WORKSPACE_DIR, safe_name)),
+        ]
+        real_upload = os.path.realpath(UPLOAD_DIR)
+        real_samples = os.path.realpath(SAMPLES_DIR)
+        real_workspace = os.path.realpath(WORKSPACE_DIR)
+
+        found = None
+        for cand in resolved_candidates:
+            if (cand.startswith(real_upload) or cand.startswith(real_samples) or cand.startswith(real_workspace)) and os.path.isfile(cand):
+                found = cand
+                break
+
+        if not found:
+            return jsonify({"success": False, "error": f"Video source '{safe_name}' could not be resolved."}), 400
+        video_path = found
+
+    if not video_path and not url:
+        return jsonify({"success": False, "error": "Either video URL or valid filename is required."}), 400
+
     TASKS[task_id] = {
         "status": "queued",
         "progress": 5,
@@ -231,21 +314,13 @@ def render_short():
 
     def run_render_task():
         try:
-            video_path = None
-            if filename:
-                p1 = os.path.join(WORKSPACE_DIR, filename)
-                p2 = os.path.join(UPLOAD_DIR, filename)
-                if os.path.exists(p1):
-                    video_path = p1
-                elif os.path.exists(p2):
-                    video_path = p2
-
-            if not video_path and url:
+            resolved_video_path = video_path
+            if not resolved_video_path and url:
                 TASKS[task_id]["progress"] = 10
                 TASKS[task_id]["message"] = "Downloading YouTube video stream..."
-                video_path = downloader.download_video(url, output_filename=f"{task_id}.mp4")
+                resolved_video_path = downloader.download_video(url, output_filename=f"{task_id}.mp4")
 
-            if not video_path or not os.path.exists(video_path):
+            if not resolved_video_path or not os.path.exists(resolved_video_path):
                 raise FileNotFoundError(f"Video source could not be resolved.")
 
             def update_progress(p, msg):
@@ -254,7 +329,7 @@ def render_short():
 
             out_filename = f"short_{task_id[:8]}.mp4"
             render_res = renderer.render_short_video(
-                input_video_path=video_path,
+                input_video_path=resolved_video_path,
                 start_time=start_time,
                 end_time=end_time,
                 top_hook_banner=top_hook_banner,
@@ -292,18 +367,48 @@ def get_progress(task_id):
 @app.route("/api/download/<path:filename>", methods=["GET"])
 def download_file(filename):
     safe_name = os.path.basename(filename)
+    if safe_name.startswith("."):
+        return jsonify({"success": False, "error": "Access denied"}), 404
+
+    allowed_exts = (".mp4", ".srt")
+    if not any(safe_name.lower().endswith(ext) for ext in allowed_exts):
+        return jsonify({"success": False, "error": "Invalid file type"}), 404
+
+    target_path = os.path.join(OUTPUT_DIR, safe_name)
+    if not os.path.isfile(target_path):
+        return jsonify({"success": False, "error": f"File '{safe_name}' not found."}), 404
+
+    return send_from_directory(OUTPUT_DIR, safe_name, as_attachment=False)
+
+
+@app.route("/api/media/<path:filename>", methods=["GET"])
+def media_file(filename):
+    safe_name = os.path.basename(filename)
+    if safe_name.startswith("."):
+        return jsonify({"success": False, "error": "Access denied"}), 404
+
+    allowed_exts = (".mp4", ".mov", ".webm", ".mkv")
+    if not any(safe_name.lower().endswith(ext) for ext in allowed_exts):
+        return jsonify({"success": False, "error": "Invalid media type"}), 404
+
     candidates = [
-        os.path.join(OUTPUT_DIR, safe_name),
-        os.path.join(UPLOAD_DIR, safe_name),
-        os.path.join(WORKSPACE_DIR, safe_name),
+        (UPLOAD_DIR, os.path.join(UPLOAD_DIR, safe_name)),
+        (SAMPLES_DIR, os.path.join(SAMPLES_DIR, safe_name)),
+        (WORKSPACE_DIR, os.path.join(WORKSPACE_DIR, safe_name)),
     ]
-    target_path = next((p for p in candidates if os.path.isfile(p)), None)
-    if not target_path:
-        return jsonify({"success": False, "error": f"File '{filename}' not found."}), 404
-    return send_file(target_path, conditional=True)
+    for directory, full_path in candidates:
+        if os.path.isfile(full_path):
+            return send_from_directory(directory, safe_name)
+
+    return jsonify({"success": False, "error": f"Media '{safe_name}' not found."}), 404
 
 
 if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
+    if not is_loopback(host):
+        token = os.environ.get("CUTLINE_TOKEN")
+        if not token:
+            sys.exit("Error: Non-loopback HOST requires CUTLINE_TOKEN environment variable.")
     port = int(os.environ.get("PORT", 8080))
-    print(f"🚀 ClipMax Tanglish AI server running at http://localhost:{port}")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    print(f"🚀 Cutline Studio server running at http://{host}:{port}")
+    app.run(host=host, port=port, debug=False)

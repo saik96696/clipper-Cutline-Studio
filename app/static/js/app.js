@@ -416,7 +416,7 @@ document.addEventListener("DOMContentLoaded", () => {
           youtubePreviewFrame.src = "";
         }
         previewVideo.style.display = "block";
-        const videoSrc = `/api/download/${state.currentVideo.filename}`;
+        const videoSrc = `/api/media/${encodeURIComponent(state.currentVideo.filename)}`;
         if (previewVideo.getAttribute("data-src") !== videoSrc) {
           previewVideo.src = videoSrc;
           previewVideo.setAttribute("data-src", videoSrc);
@@ -432,6 +432,22 @@ document.addEventListener("DOMContentLoaded", () => {
           const endSec = Math.ceil(clip.end);
           youtubePreviewFrame.src = `https://www.youtube-nocookie.com/embed/${state.currentVideo.id}?start=${startSec}&end=${endSec}&autoplay=1&mute=1&controls=1&loop=1&playlist=${state.currentVideo.id}`;
         }
+      }
+    }
+  }
+
+  function renderHighlightedWords(targetEl, text) {
+    targetEl.innerHTML = "";
+    const clean = (text || "").trim();
+    if (!clean) return;
+    const words = clean.split(" ");
+    if (words.length > 0) {
+      const span = document.createElement("span");
+      span.className = "word-highlight";
+      span.textContent = words[0];
+      targetEl.appendChild(span);
+      if (words.length > 1) {
+        targetEl.appendChild(document.createTextNode(" " + words.slice(1).join(" ")));
       }
     }
   }
@@ -453,14 +469,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const activeSub = state.subtitles.find(s => relSec >= s.start && relSec < s.end);
     if (activeSub && activeSub.text) {
       if (mockSubCard) mockSubCard.style.display = "block";
-      const words = activeSub.text.trim().split(" ");
-      if (words.length > 0) {
-        const firstWord = words[0];
-        const rest = words.slice(1).join(" ");
-        mockSubText.innerHTML = `<span class="word-highlight">${firstWord}</span> ${rest}`;
-      } else {
-        mockSubText.innerText = activeSub.text;
-      }
+      renderHighlightedWords(mockSubText, activeSub.text);
     } else {
       if (mockSubCard) mockSubCard.style.display = "none";
     }
@@ -471,15 +480,7 @@ document.addEventListener("DOMContentLoaded", () => {
     mockBadgeText.innerText = inputBadgeText.value.trim() || "💡 PRO SECRET";
 
     if (state.subtitles.length > 0) {
-      const firstSub = state.subtitles[0];
-      const words = (firstSub.text || "").split(" ");
-      if (words.length > 0) {
-        const firstWord = words[0];
-        const rest = words.slice(1).join(" ");
-        mockSubText.innerHTML = `<span class="word-highlight">${firstWord}</span> ${rest}`;
-      } else {
-        mockSubText.innerText = firstSub.text;
-      }
+      renderHighlightedWords(mockSubText, state.subtitles[0].text);
     }
   }
 
@@ -695,23 +696,27 @@ document.addEventListener("DOMContentLoaded", () => {
         const card = document.createElement("div");
         card.className = "clip-card";
         card.style.cursor = "default";
+        const safeVideoUrl = encodeURI(s.video_url || "");
+        const safeFilename = escapeHtml(s.filename || "");
+        const safeTitle = escapeHtml(s.title || "");
+        const safeSrtUrl = s.srt_url ? encodeURI(s.srt_url) : "";
         card.innerHTML = `
           <div style="width: 100%; aspect-ratio: 9/16; background: #000; border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 0.75rem;">
-            <video src="${s.video_url}" controls playsinline style="width: 100%; height: 100%; object-fit: cover;"></video>
+            <video src="${safeVideoUrl}" controls playsinline style="width: 100%; height: 100%; object-fit: cover;"></video>
           </div>
           <div style="font-size: 0.72rem; color: var(--accent-yellow); font-weight: 700; margin-bottom: 0.35rem;">
             <i class="fa-solid fa-box-archive"></i> Saved Export
           </div>
-          <h4 class="clip-title" style="font-size: 0.95rem;">${escapeHtml(s.title)}</h4>
+          <h4 class="clip-title" style="font-size: 0.95rem;">${safeTitle}</h4>
           <div style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
             Size: ${s.size_mb} MB &bull; 1080x1920 (9:16 Vertical)
           </div>
           <div style="display: flex; gap: 0.5rem; margin-top: auto;">
-            <a href="${s.video_url}" download="${s.filename}" class="btn-primary" style="flex: 1; justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;">
+            <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="flex: 1; justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;">
               <i class="fa-solid fa-download"></i> MP4
             </a>
-            ${s.srt_url ? `
-              <a href="${s.srt_url}" download class="btn-secondary" style="justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;" title="Download Subtitles">
+            ${safeSrtUrl ? `
+              <a href="${safeSrtUrl}" download class="btn-secondary" style="justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;" title="Download Subtitles">
                 <i class="fa-solid fa-file-lines"></i> SRT
               </a>
             ` : ""}

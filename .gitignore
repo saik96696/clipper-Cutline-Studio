@@ -30,10 +30,15 @@ ai-shorts/*/bakeoff/*.mp4
 .venv/
 venv/
 
-# app uploads & rendered outputs (heavy mp4 binaries)
-app/uploads/*.mp4
-app/outputs/*.mp4
-app/outputs/qa_*
-app/cookies.txt
+# app uploads & rendered outputs (generated files)
+app/uploads/*
+!app/uploads/.gitkeep
+app/outputs/*
+!app/outputs/.gitkeep
+cookies*.txt
+app/cookies*.txt
+app/uploads/cookies*.txt
+.env
+*.env
 tests/fixtures/*.mp4
 
