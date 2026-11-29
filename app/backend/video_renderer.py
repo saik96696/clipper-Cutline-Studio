@@ -1,8 +1,10 @@
 """
 Video Renderer Engine
 Converts video clips to vertical 9:16 short form video (1080x1920),
-renders Tanglish/Telugu subtitles with animated word highlighting,
-burns high-retention onscreen hook headers, and exports social-ready MP4.
+renders styled Telugu/Tamil/Tanglish captions, burns high-retention
+onscreen hook headers, and exports social-ready MP4.
+(Note: word-level animated karaoke highlighting is implemented in Phase 5.1;
+current engine renders line-by-line formatted subtitles).
 """
 
 import os
@@ -12,30 +14,38 @@ import shutil
 import tempfile
 import subprocess
 from typing import List, Dict, Any, Optional, Callable
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
+
+# R2: Check libraqm for complex Telugu conjunct text shaping
+HAS_RAQM = features.check('raqm')
+if not HAS_RAQM:
+    print("WARNING: Pillow libraqm is not available. Complex Telugu conjunct shaping may be limited.")
+
+FONTS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "fonts"))
 
 
 def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "") -> ImageFont.FreeTypeFont:
-    """Find and load high quality font supporting Telugu, Tamil, and Latin."""
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    local_fonts_dir = os.path.join(base_dir, "fonts")
-    local_telugu = os.path.join(local_fonts_dir, "NotoSansTelugu.ttf")
-    local_tamil = os.path.join(local_fonts_dir, "NotoSansTamil.ttf")
-
+    """Find and load high quality font supporting Telugu, Tamil, and Latin with bundled font priority."""
     has_telugu = any('\u0c00' <= ch <= '\u0c7f' for ch in text_sample)
     has_tamil = any('\u0b80' <= ch <= '\u0bff' for ch in text_sample)
 
+    # 1. Bundled fonts in app/fonts/
+    bundled_telugu_bold = os.path.join(FONTS_DIR, "NotoSansTelugu-Bold.ttf")
+    bundled_telugu_reg = os.path.join(FONTS_DIR, "NotoSansTelugu.ttf")
+    bundled_tamil = os.path.join(FONTS_DIR, "NotoSansTamil.ttf")
+    bundled_latin_bold = os.path.join(FONTS_DIR, "NotoSans-Bold.ttf")
+
     if has_telugu:
-        candidate_telugu = [
-            local_telugu,
-            os.path.abspath("app/fonts/NotoSansTelugu.ttf"),
+        telugu_candidates = [
+            bundled_telugu_bold if bold else bundled_telugu_reg,
+            bundled_telugu_reg,
+            bundled_telugu_bold,
             ("/System/Library/Fonts/KohinoorTelugu.ttc", 3 if bold else 0),
             ("/System/Library/Fonts/Supplemental/Telugu Sangam MN.ttc", 1 if bold else 0),
-            ("/System/Library/Fonts/Supplemental/Telugu MN.ttc", 0),
             "/Library/Fonts/NotoSansTelugu-Bold.ttf",
             "/System/Library/Fonts/Supplemental/NotoSansTelugu.ttc"
         ]
-        for tp in candidate_telugu:
+        for tp in telugu_candidates:
             try:
                 if isinstance(tp, tuple):
                     fpath, idx = tp
@@ -47,13 +57,12 @@ def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "") ->
                 pass
 
     if has_tamil:
-        candidate_tamil = [
-            local_tamil,
-            os.path.abspath("app/fonts/NotoSansTamil.ttf"),
+        tamil_candidates = [
+            bundled_tamil,
             ("/System/Library/Fonts/Supplemental/Tamil Sangam MN.ttc", 1 if bold else 0),
             ("/System/Library/Fonts/Supplemental/Tamil MN.ttc", 0),
         ]
-        for tp in candidate_tamil:
+        for tp in tamil_candidates:
             try:
                 if isinstance(tp, tuple):
                     fpath, idx = tp
@@ -64,20 +73,22 @@ def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "") ->
             except Exception:
                 pass
 
-    candidate_paths = [
+    # Latin / Generic candidates
+    latin_candidates = [
+        bundled_latin_bold,
+        bundled_telugu_bold,
         "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf",
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Black.ttf",
         "/System/Library/Fonts/HelveticaNeue.ttc",
-        "/Library/Fonts/Arial.ttf",
-        local_telugu
+        "/Library/Fonts/Arial.ttf"
     ]
-    for p in candidate_paths:
+    for p in latin_candidates:
         if os.path.exists(p):
             try:
                 return ImageFont.truetype(p, size)
             except Exception:
                 continue
+
     return ImageFont.load_default()
 
 
@@ -86,16 +97,25 @@ EMOJI_PATTERN = re.compile(
 )
 
 
-def get_emoji_font(target_size: int = 32) -> Optional[ImageFont.FreeTypeFont]:
-    """Load Apple Color Emoji with a supported bitmap strike size."""
-    emoji_path = "/System/Library/Fonts/Apple Color Emoji.ttc"
-    if os.path.exists(emoji_path):
-        supported = [20, 26, 32, 40, 48, 52, 64, 96]
-        closest = min(supported, key=lambda s: abs(s - target_size))
+def get_emoji_font() -> Optional[Dict[str, Any]]:
+    """Loads bundled NotoColorEmoji (strike size 109) or Apple Color Emoji."""
+    bundled_emoji = os.path.join(FONTS_DIR, "NotoColorEmoji.ttf")
+    if os.path.exists(bundled_emoji):
         try:
-            return ImageFont.truetype(emoji_path, closest)
+            # Noto Color Emoji has a fixed bitmap strike size of 109px
+            font = ImageFont.truetype(bundled_emoji, 109)
+            return {"type": "noto", "font": font, "base_size": 109}
         except Exception:
             pass
+
+    apple_emoji = "/System/Library/Fonts/Apple Color Emoji.ttc"
+    if os.path.exists(apple_emoji):
+        try:
+            font = ImageFont.truetype(apple_emoji, 96)
+            return {"type": "apple", "font": font, "base_size": 96}
+        except Exception:
+            pass
+
     return None
 
 
@@ -115,77 +135,125 @@ def split_text_and_emojis(text: str):
 
 def measure_text_with_emojis(text: str, text_font: ImageFont.FreeTypeFont, font_size: int):
     tokens = split_text_and_emojis(text)
-    emoji_font = get_emoji_font(font_size)
     total_w = 0
     max_h = font_size
+    dummy_img = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(dummy_img)
+
     for token, is_emoji in tokens:
-        f = emoji_font if (is_emoji and emoji_font) else text_font
-        bbox = f.getbbox(token)
-        w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
         if is_emoji:
-            w += 6
-        total_w += w
-        if h > max_h:
-            max_h = h
+            total_w += font_size + 6
+            max_h = max(max_h, font_size)
+        else:
+            bbox = draw.textbbox((0, 0), token, font=text_font)
+            w = bbox[2] - bbox[0]
+            h = bbox[3] - bbox[1]
+            total_w += w
+            max_h = max(max_h, h)
     return total_w, max_h
 
 
 def draw_text_with_emojis(
-    draw: ImageDraw.ImageDraw,
-    cx: int,
-    cy: int,
+    base_image: Image.Image,
+    start_x: int,
+    start_y: int,
     text: str,
     text_font: ImageFont.FreeTypeFont,
     font_size: int,
-    fill=(255, 255, 255, 255),
-    anchor="mm",
-    stroke_width: int = 0,
-    stroke_fill=(0, 0, 0, 255)
+    text_color: str,
+    stroke_color: Optional[str] = None,
+    stroke_width: int = 0
 ):
-    """Draws text with embedded full-color emojis and bold text side-by-side."""
     tokens = split_text_and_emojis(text)
-    if not tokens:
-        return
-
-    emoji_font = get_emoji_font(font_size)
-
-    token_sizes = []
-    total_w = 0
-    for token, is_emoji in tokens:
-        f = emoji_font if (is_emoji and emoji_font) else text_font
-        bbox = f.getbbox(token)
-        w = bbox[2] - bbox[0]
-        if is_emoji:
-            w += 6
-        token_sizes.append((w, bbox[3] - bbox[1]))
-        total_w += w
-
-    if "m" in anchor:
-        start_x = cx - (total_w / 2.0)
-    elif "r" in anchor:
-        start_x = cx - total_w
-    else:
-        start_x = cx
-
     cur_x = start_x
-    for (token, is_emoji), (tw, th) in zip(tokens, token_sizes):
-        if is_emoji and emoji_font:
-            draw.text((cur_x, cy), token, font=emoji_font, embedded_color=True, anchor="lm")
+    draw = ImageDraw.Draw(base_image)
+    emoji_info = get_emoji_font()
+
+    for token, is_emoji in tokens:
+        if is_emoji and emoji_info:
+            try:
+                base_sz = emoji_info["base_size"]
+                e_img = Image.new("RGBA", (base_sz * 2, base_sz * 2), (0, 0, 0, 0))
+                e_draw = ImageDraw.Draw(e_img)
+                e_draw.text((base_sz // 4, base_sz // 4), token, font=emoji_info["font"], fill=(255, 255, 255, 255))
+                bbox = e_img.getbbox()
+                if bbox:
+                    cropped = e_img.crop(bbox)
+                    scaled = cropped.resize((font_size, font_size), Image.Resampling.LANCZOS)
+                    base_image.paste(scaled, (int(cur_x), int(start_y)), scaled)
+                cur_x += font_size + 6
+            except Exception:
+                cur_x += font_size + 6
         else:
-            if stroke_width > 0:
+            if stroke_width > 0 and stroke_color:
                 draw.text(
-                    (cur_x, cy),
-                    token,
-                    font=text_font,
-                    fill=fill,
-                    anchor="lm",
-                    stroke_width=stroke_width,
-                    stroke_fill=stroke_fill
+                    (cur_x, start_y), token,
+                    font=text_font, fill=text_color,
+                    stroke_width=stroke_width, stroke_fill=stroke_color
                 )
             else:
-                draw.text((cur_x, cy), token, font=text_font, fill=fill, anchor="lm")
-        cur_x += tw
+                draw.text((cur_x, start_y), token, font=text_font, fill=text_color)
+            bbox = draw.textbbox((0, 0), token, font=text_font)
+            cur_x += (bbox[2] - bbox[0])
+
+
+STYLE_PRESETS = {
+    "beast_yellow": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD700",
+        "stroke_color": "#000000",
+        "stroke_width": 4,
+        "box_bg": (0, 0, 0, 192),
+        "badge_bg": "#FFD700",
+        "badge_text": "#000000",
+        "top_banner_bg": "#111111",
+        "top_banner_border": "#FFD700"
+    },
+    "cyber_glow": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#00F0FF",
+        "stroke_color": "#000000",
+        "stroke_width": 4,
+        "box_bg": (10, 15, 30, 216),
+        "badge_bg": "#00F0FF",
+        "badge_text": "#050B14",
+        "top_banner_bg": "#080E1A",
+        "top_banner_border": "#00F0FF"
+    },
+    "clean_glass": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF3366",
+        "stroke_color": "#111111",
+        "stroke_width": 3,
+        "box_bg": (255, 255, 255, 40),
+        "badge_bg": "#FF3366",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": (20, 20, 20, 216),
+        "top_banner_border": "#FFFFFF"
+    },
+    "neon_magenta": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF007F",
+        "stroke_color": "#000000",
+        "stroke_width": 4,
+        "box_bg": (20, 0, 30, 204),
+        "badge_bg": "#FF007F",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": "#14001F",
+        "top_banner_border": "#FF007F"
+    },
+    "fire_gradient": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF4500",
+        "stroke_color": "#000000",
+        "stroke_width": 4,
+        "box_bg": (30, 10, 0, 216),
+        "badge_bg": "#FF4500",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": "#1F0A00",
+        "top_banner_border": "#FF4500"
+    }
+}
 
 
 class VideoRenderer:
@@ -194,21 +262,46 @@ class VideoRenderer:
         os.makedirs(self.output_dir, exist_ok=True)
 
     def get_video_info(self, video_path: str) -> Dict[str, Any]:
-        cmd = [
+        """R3: Uses ffprobe -select_streams v:0 and probes audio separately."""
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file does not exist: {video_path}")
+
+        # 1. Probe video stream
+        v_cmd = [
             "ffprobe", "-v", "error",
-            "-show_entries", "format=duration:stream=width,height,r_frame_rate,codec_name",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,r_frame_rate,codec_name",
+            "-show_entries", "format=duration",
             "-of", "json", video_path
         ]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if result.returncode != 0:
-            raise RuntimeError(f"ffprobe failed: {result.stderr}")
+        res = subprocess.run(v_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"ffprobe failed: {res.stderr}")
 
-        data = json.loads(result.stdout)
+        data = json.loads(res.stdout)
         streams = data.get("streams", [])
-        v_stream = next((s for s in streams if s.get("codec_name") != "aac"), streams[0] if streams else {})
+        if not streams:
+            raise RuntimeError(f"No video stream found in '{os.path.basename(video_path)}'")
 
-        width = int(v_stream.get("width", 1920))
-        height = int(v_stream.get("height", 1080))
+        v_stream = streams[0]
+        width = int(v_stream.get("width", 0))
+        height = int(v_stream.get("height", 0))
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Invalid video dimensions found in stream")
+
+        # 2. Probe audio stream separately
+        a_cmd = [
+            "ffprobe", "-v", "error",
+            "-select_streams", "a:0",
+            "-show_entries", "stream=codec_name",
+            "-of", "json", video_path
+        ]
+        a_res = subprocess.run(a_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        has_audio = False
+        if a_res.returncode == 0:
+            a_data = json.loads(a_res.stdout)
+            has_audio = len(a_data.get("streams", [])) > 0
+
         duration = float(data.get("format", {}).get("duration", 0.0))
 
         fps_str = v_stream.get("r_frame_rate", "30/1")
@@ -223,6 +316,7 @@ class VideoRenderer:
             "height": height,
             "duration": duration,
             "fps": fps,
+            "has_audio": has_audio,
             "is_vertical": height > width
         }
 
@@ -239,8 +333,12 @@ class VideoRenderer:
         output_filename: Optional[str] = None,
         progress_callback: Optional[Callable[[int, str], None]] = None
     ) -> Dict[str, Any]:
+        """
+        R1: Single-pass FFmpeg rendering with cheap downscaled background blur
+        and real-time progress parsing (-progress pipe:1).
+        """
         if progress_callback:
-            progress_callback(10, "Analyzing video and clipping segment...")
+            progress_callback(5, "Analyzing video and clipping parameters...")
 
         clip_duration = end_time - start_time
         if clip_duration <= 0 or clip_duration > 65.0:
@@ -255,52 +353,12 @@ class VideoRenderer:
 
         try:
             v_info = self.get_video_info(input_video_path)
-            trimmed_base = os.path.join(temp_dir, "base_trimmed_9x16.mp4")
 
             if progress_callback:
-                progress_callback(25, "Formatting to 9:16 vertical ratio...")
+                progress_callback(10, "Generating styled caption and hook overlays...")
 
-            if layout_mode == "blur_bg" and not v_info["is_vertical"]:
-                v_filter = (
-                    "[0:v]split=2[bg_src][fg_src];"
-                    "[bg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg_blurred];"
-                    "[fg_src]scale=1080:-1[fg_scaled];"
-                    "[bg_blurred][fg_scaled]overlay=(W-w)/2:(H-h)/2[base_v]"
-                )
-            elif layout_mode == "center_crop" and not v_info["is_vertical"]:
-                v_filter = (
-                    "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base_v]"
-                )
-            else:
-                v_filter = (
-                    "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black[base_v]"
-                )
-
-            cut_cmd = [
-                "ffmpeg", "-y",
-                "-ss", str(start_time),
-                "-to", str(end_time),
-                "-i", input_video_path,
-                "-filter_complex", v_filter,
-                "-map", "[base_v]",
-                "-map", "0:a?",
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "20",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-pix_fmt", "yuv420p",
-                trimmed_base
-            ]
-
-            res = subprocess.run(cut_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if res.returncode != 0:
-                raise RuntimeError(f"FFmpeg vertical formatting failed: {res.stderr}")
-
-            if progress_callback:
-                progress_callback(50, "Generating subtitle overlays & hook banner...")
-
-            overlay_script = self._generate_overlay_sequence(
+            # 1. Generate PNG overlay sequence for captions and hook
+            overlay_data = self._generate_overlay_sequence(
                 temp_dir=temp_dir,
                 top_hook_banner=top_hook_banner,
                 badge_text=badge_text,
@@ -310,18 +368,104 @@ class VideoRenderer:
             )
 
             if progress_callback:
-                progress_callback(75, "Rendering final social-ready MP4...")
+                progress_callback(15, "Initializing single-pass FFmpeg encode...")
 
-            final_cmd = self._build_ffmpeg_composite_command(
-                trimmed_base_video=trimmed_base,
-                overlay_data=overlay_script,
-                output_path=final_output_path
+            # 2. Build Single-Pass FFmpeg Command (R1)
+            # Input seek placed before -i for instant seek
+            cmd = [
+                "ffmpeg", "-y",
+                "-ss", f"{start_time:.3f}",
+                "-to", f"{end_time:.3f}",
+                "-i", input_video_path
+            ]
+
+            # Add each overlay PNG as an input
+            for ov in overlay_data:
+                cmd.extend(["-i", ov["image_path"]])
+
+            # Vertical formatting filter
+            if layout_mode == "blur_bg" and not v_info["is_vertical"]:
+                # R1: Cheap background blur (downscale to 135x240, boxblur=4:2, bicubic upscale to 1080x1920)
+                # Foreground scaled with scale=1080:-2 so height is always even
+                base_filter = (
+                    "[0:v]split=2[bg_src][fg_src];"
+                    "[bg_src]scale=135:240:force_original_aspect_ratio=increase,crop=135:240,boxblur=4:2,scale=1080:1920:flags=bicubic[bg_blurred];"
+                    "[fg_src]scale=1080:-2[fg_scaled];"
+                    "[bg_blurred][fg_scaled]overlay=(W-w)/2:(H-h)/2[base_layer]"
+                )
+            elif layout_mode == "center_crop" and not v_info["is_vertical"]:
+                base_filter = (
+                    "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base_layer]"
+                )
+            else:
+                base_filter = (
+                    "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black[base_layer]"
+                )
+
+            filter_parts = [base_filter]
+            current_layer = "base_layer"
+
+            # Chain overlay inputs
+            for idx, ov in enumerate(overlay_data):
+                img_input_idx = idx + 1
+                next_layer = f"v_ov_{idx}"
+                s_t = max(0.0, float(ov["start"]))
+                e_t = max(s_t + 0.1, float(ov["end"]))
+                filter_parts.append(
+                    f"[{current_layer}][{img_input_idx}:v]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})'[{next_layer}]"
+                )
+                current_layer = next_layer
+
+            filter_complex_str = ";".join(filter_parts)
+
+            cmd.extend([
+                "-filter_complex", filter_complex_str,
+                "-map", f"[{current_layer}]",
+                "-map", "0:a?",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "20",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                "-progress", "pipe:1",
+                final_output_path
+            ])
+
+            # 3. Execute with real-time progress parsing (-progress pipe:1)
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1
             )
 
-            res = subprocess.run(final_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if res.returncode != 0:
-                raise RuntimeError(f"FFmpeg composite failed: {res.stderr}")
+            last_reported_pct = 15
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("out_time_us="):
+                    try:
+                        us = int(line.split("=")[1])
+                        rendered_secs = us / 1_000_000.0
+                        pct = int(15 + (rendered_secs / max(1.0, clip_duration)) * 80)
+                        pct = min(95, max(15, pct))
+                        if pct > last_reported_pct and progress_callback:
+                            last_reported_pct = pct
+                            progress_callback(pct, f"Rendering video frames ({pct}%)...")
+                    except Exception:
+                        pass
+                elif line == "progress=end":
+                    if progress_callback:
+                        progress_callback(98, "Finalizing MP4 container...")
 
+            proc.wait()
+            if proc.returncode != 0:
+                err_output = proc.stderr.read() if proc.stderr else "Unknown FFmpeg error"
+                raise RuntimeError(f"FFmpeg render failed (code {proc.returncode}): {err_output}")
+
+            # Export companion SRT
             srt_filename = os.path.splitext(output_filename)[0] + ".srt"
             srt_path = os.path.join(self.output_dir, srt_filename)
             self.export_srt_file(subtitles, srt_path)
@@ -351,198 +495,183 @@ class VideoRenderer:
         style_preset: str,
         clip_duration: float
     ) -> List[Dict[str, Any]]:
-        W, H = 1080, 1920
+        preset = STYLE_PRESETS.get(style_preset, STYLE_PRESETS["beast_yellow"])
         overlays = []
 
-        if style_preset == "neon_cyan":
-            banner_bg = (10, 15, 25, 240)
-            banner_outline = (0, 255, 224, 255)
-            hook_text_color = (0, 255, 224, 255)
-            sub_active_color = (0, 255, 224, 255)
-            sub_default_color = (255, 255, 255, 255)
-        elif style_preset == "minimal_dark":
-            banner_bg = (20, 20, 20, 230)
-            banner_outline = (255, 255, 255, 120)
-            hook_text_color = (255, 255, 255, 255)
-            sub_active_color = (255, 255, 255, 255)
-            sub_default_color = (200, 200, 200, 255)
-        else:
-            banner_bg = (12, 12, 16, 240)
-            banner_outline = (255, 230, 0, 255)
-            hook_text_color = (255, 230, 0, 255)
-            sub_active_color = (255, 230, 0, 255)
-            sub_default_color = (255, 255, 255, 255)
-
-        title_font = get_system_font(size=44, bold=True, text_sample=top_hook_banner)
-        badge_font = get_system_font(size=26, bold=True, text_sample=badge_text)
-
-        banner_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        b_draw = ImageDraw.Draw(banner_img)
-
-        box_x1, box_y1 = 60, 130
-        box_x2, box_y2 = W - 60, 260
-        b_draw.rounded_rectangle(
-            [box_x1, box_y1, box_x2, box_y2],
-            radius=24,
-            fill=banner_bg,
-            outline=banner_outline,
-            width=4
+        # 1. Top Hook Banner Overlay (Visible throughout clip duration)
+        banner_img_path = os.path.join(temp_dir, "top_banner_card.png")
+        self._create_top_hook_card(
+            output_path=banner_img_path,
+            hook_text=top_hook_banner,
+            badge_text=badge_text,
+            preset=preset
         )
-
-        if badge_text:
-            badge_w, badge_h = measure_text_with_emojis(badge_text, badge_font, 26)
-            badge_box_w = max(260, badge_w + 48)
-            badge_rect = [(W - badge_box_w) // 2, box_y1 - 22, (W + badge_box_w) // 2, box_y1 + 22]
-            b_draw.rounded_rectangle(badge_rect, radius=12, fill=banner_outline)
-            draw_text_with_emojis(b_draw, W // 2, box_y1 + 1, badge_text, badge_font, 26, fill=(0, 0, 0, 255), anchor="mm")
-
-        banner_text = top_hook_banner.strip()
-        if len(banner_text) > 30:
-            mid = len(banner_text) // 2
-            split_idx = banner_text.rfind(' ', 0, mid + 8)
-            if split_idx != -1:
-                line1 = banner_text[:split_idx].strip()
-                line2 = banner_text[split_idx:].strip()
-                font_line1 = get_system_font(38, True, line1)
-                font_line2 = get_system_font(38, True, line2)
-                draw_text_with_emojis(b_draw, W // 2, 175, line1, font_line1, 38, fill=hook_text_color, anchor="mm")
-                draw_text_with_emojis(b_draw, W // 2, 220, line2, font_line2, 38, fill=(255, 255, 255, 255), anchor="mm")
-            else:
-                draw_text_with_emojis(b_draw, W // 2, 195, banner_text, title_font, 44, fill=hook_text_color, anchor="mm")
-        else:
-            draw_text_with_emojis(b_draw, W // 2, 195, banner_text, title_font, 44, fill=hook_text_color, anchor="mm")
-
-        banner_path = os.path.join(temp_dir, "overlay_top_banner.png")
-        banner_img.save(banner_path)
-
         overlays.append({
-            "type": "banner",
-            "image_path": banner_path,
+            "image_path": banner_img_path,
             "start": 0.0,
-            "end": clip_duration
+            "end": round(clip_duration, 2)
         })
 
-        # --- Clean & strictly de-overlap subtitles so they NEVER overlap on screen ---
-        clean_subs = []
-        for s in subtitles:
-            st = float(s.get("start", 0.0))
-            en = float(s.get("end", st + 2.0))
-            txt = str(s.get("text", "")).strip()
-            if not txt:
-                continue
-            if en <= st:
-                en = st + 1.2
-            clean_subs.append({
-                "start": round(st, 2),
-                "end": round(en, 2),
-                "text": txt
-            })
-
-        clean_subs.sort(key=lambda x: x["start"])
-
-        # Prevent overlapping intervals: s[i].end must be strictly before s[i+1].start
-        for i in range(len(clean_subs) - 1):
-            cur_s = clean_subs[i]
-            nxt_s = clean_subs[i + 1]
-            if nxt_s["start"] <= cur_s["start"]:
-                nxt_s["start"] = round(cur_s["start"] + 0.3, 2)
-            if cur_s["end"] > nxt_s["start"]:
-                cur_s["end"] = round(max(cur_s["start"] + 0.3, nxt_s["start"] - 0.05), 2)
-
-        for idx, sub in enumerate(clean_subs):
+        # 2. Subtitle Burst Cards
+        for idx, sub in enumerate(subtitles):
             s_start = float(sub.get("start", 0.0))
             s_end = float(sub.get("end", s_start + 2.0))
             text = str(sub.get("text", "")).strip()
             if not text:
                 continue
 
-            sub_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            s_draw = ImageDraw.Draw(sub_img)
-            sub_y = 1420
-
-            words = text.split()
-            full_line = " ".join(words)
-            sub_font_size = 48
-            active_sub_font = get_system_font(size=sub_font_size, bold=True, text_sample=full_line)
-
-            sub_w, sub_h = measure_text_with_emojis(full_line, active_sub_font, sub_font_size)
-            if sub_w > 900:
-                sub_font_size = 38
-                active_sub_font = get_system_font(size=sub_font_size, bold=True, text_sample=full_line)
-                sub_w, sub_h = measure_text_with_emojis(full_line, active_sub_font, sub_font_size)
-
-            padding_x = 35
-            padding_y = 18
-            half_w = sub_w // 2
-            half_h = max(24, sub_h // 2)
-            pill_rect = [
-                (W // 2) - half_w - padding_x,
-                sub_y - half_h - padding_y,
-                (W // 2) + half_w + padding_x,
-                sub_y + half_h + padding_y
-            ]
-
-            s_draw.rounded_rectangle(pill_rect, radius=18, fill=(0, 0, 0, 190))
-            s_color = sub_active_color if idx % 2 == 0 else sub_default_color
-            draw_text_with_emojis(
-                s_draw,
-                W // 2,
-                sub_y,
-                full_line,
-                active_sub_font,
-                sub_font_size,
-                fill=s_color,
-                anchor="mm",
-                stroke_width=4,
-                stroke_fill=(0, 0, 0, 255)
+            sub_img_path = os.path.join(temp_dir, f"sub_{idx:03d}.png")
+            self._create_subtitle_card(
+                output_path=sub_img_path,
+                text=text,
+                preset=preset,
+                active_word_index=0
             )
-
-            sub_path = os.path.join(temp_dir, f"overlay_sub_{idx:03d}.png")
-            sub_img.save(sub_path)
-
             overlays.append({
-                "type": "subtitle",
-                "image_path": sub_path,
-                "start": max(0.0, s_start),
-                "end": min(clip_duration, s_end)
+                "image_path": sub_img_path,
+                "start": round(s_start, 2),
+                "end": round(s_end, 2)
             })
 
         return overlays
 
-    def _build_ffmpeg_composite_command(
+    def _create_top_hook_card(
         self,
-        trimmed_base_video: str,
-        overlay_data: List[Dict[str, Any]],
-        output_path: str
-    ) -> List[str]:
-        cmd = ["ffmpeg", "-y", "-i", trimmed_base_video]
-        filter_parts = []
-        current_layer = "0:v"
+        output_path: str,
+        hook_text: str,
+        badge_text: str,
+        preset: Dict[str, Any]
+    ):
+        card_w, card_h = 1080, 1920
+        img = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
 
-        for idx, ov in enumerate(overlay_data):
-            img_index = idx + 1
-            cmd.extend(["-i", ov["image_path"]])
-            start_t = ov["start"]
-            end_t = ov["end"]
-            next_layer = f"v_layer_{idx}"
-            filter_parts.append(
-                f"[{current_layer}][{img_index}:v]overlay=0:0:enable='between(t,{start_t:.2f},{end_t:.2f})'[{next_layer}]"
+        box_w, box_h = 880, 150
+        box_x = (card_w - box_w) // 2
+        box_y = 200
+
+        # Rounded Container Box
+        draw.rounded_rectangle(
+            (box_x, box_y, box_x + box_w, box_y + box_h),
+            radius=24,
+            fill="#090B0F",
+            outline=preset["top_banner_border"],
+            width=3
+        )
+
+        # Badge Pill
+        badge_font = get_system_font(size=24, bold=True, text_sample=badge_text)
+        b_w, b_h = measure_text_with_emojis(badge_text, badge_font, 24)
+        pill_w = b_w + 32
+        pill_h = 42
+        pill_x = (card_w - pill_w) // 2
+        pill_y = box_y - 21
+
+        draw.rounded_rectangle(
+            (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+            radius=20,
+            fill=preset["badge_bg"]
+        )
+        draw_text_with_emojis(
+            base_image=img,
+            start_x=pill_x + 16,
+            start_y=pill_y + 8,
+            text=badge_text,
+            text_font=badge_font,
+            font_size=24,
+            text_color=preset["badge_text"]
+        )
+
+        # Hook Title
+        hook_font = get_system_font(size=40, bold=True, text_sample=hook_text)
+        h_w, h_h = measure_text_with_emojis(hook_text, hook_font, 40)
+        h_x = (card_w - h_w) // 2
+        h_y = box_y + (box_h - h_h) // 2 + 10
+
+        draw_text_with_emojis(
+            base_image=img,
+            start_x=h_x,
+            start_y=h_y,
+            text=hook_text,
+            text_font=hook_font,
+            font_size=40,
+            text_color=preset["highlight_color"],
+            stroke_color="#000000",
+            stroke_width=2
+        )
+
+        img.save(output_path, "PNG")
+
+    def _create_subtitle_card(
+        self,
+        output_path: str,
+        text: str,
+        preset: Dict[str, Any],
+        active_word_index: int = 0
+    ):
+        canvas_w, canvas_h = 1080, 1920
+        img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+
+        font_size = 54
+        font = get_system_font(size=font_size, bold=True, text_sample=text)
+        words = text.split()
+        if not words:
+            img.save(output_path, "PNG")
+            return
+
+        lines = []
+        cur_line = []
+        for w in words:
+            test_line = " ".join(cur_line + [w])
+            lw, _ = measure_text_with_emojis(test_line, font, font_size)
+            if lw > 820 and cur_line:
+                lines.append(cur_line)
+                cur_line = [w]
+            else:
+                cur_line.append(w)
+        if cur_line:
+            lines.append(cur_line)
+
+        line_h = font_size + 24
+        total_text_h = len(lines) * line_h
+        base_y = int(canvas_h * 0.76) - (total_text_h // 2)
+
+        draw = ImageDraw.Draw(img)
+        w_global_idx = 0
+
+        for l_idx, line_words in enumerate(lines):
+            line_str = " ".join(line_words)
+            lw, lh = measure_text_with_emojis(line_str, font, font_size)
+            lx = (canvas_w - lw) // 2
+            ly = base_y + (l_idx * line_h)
+
+            pad_x, pad_y = 20, 10
+            draw.rounded_rectangle(
+                (lx - pad_x, ly - pad_y, lx + lw + pad_x, ly + lh + pad_y),
+                radius=16,
+                fill=preset["box_bg"]
             )
-            current_layer = next_layer
 
-        filter_complex_str = ";".join(filter_parts)
-        cmd.extend([
-            "-filter_complex", filter_complex_str,
-            "-map", f"[{current_layer}]",
-            "-map", "0:a?",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "19",
-            "-c:a", "copy",
-            "-pix_fmt", "yuv420p",
-            output_path
-        ])
-        return cmd
+            word_x = lx
+            for w in line_words:
+                is_active = (w_global_idx == active_word_index)
+                color = preset["highlight_color"] if is_active else preset["text_color"]
+                draw_text_with_emojis(
+                    base_image=img,
+                    start_x=word_x,
+                    start_y=ly,
+                    text=w,
+                    text_font=font,
+                    font_size=font_size,
+                    text_color=color,
+                    stroke_color=preset["stroke_color"],
+                    stroke_width=preset["stroke_width"]
+                )
+                ww, _ = measure_text_with_emojis(w + " ", font, font_size)
+                word_x += ww
+                w_global_idx += 1
+
+        img.save(output_path, "PNG")
 
     def export_srt_file(self, subtitles: List[Dict[str, Any]], output_path: str):
         def format_timestamp(seconds: float) -> str:

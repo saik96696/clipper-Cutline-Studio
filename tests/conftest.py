@@ -24,12 +24,14 @@ def temp_dirs():
 
     orig_upload = backend_app.UPLOAD_DIR
     orig_output = backend_app.OUTPUT_DIR
+    orig_samples = backend_app.SAMPLES_DIR
     orig_workspace = backend_app.WORKSPACE_DIR
     orig_downloader = backend_app.downloader
     orig_renderer = backend_app.renderer
 
     backend_app.UPLOAD_DIR = upload_dir
     backend_app.OUTPUT_DIR = output_dir
+    backend_app.SAMPLES_DIR = samples_dir
     backend_app.WORKSPACE_DIR = temp_root
     backend_app.downloader = YouTubeDownloader(download_dir=upload_dir)
     backend_app.renderer = VideoRenderer(output_dir=output_dir)
@@ -43,6 +45,7 @@ def temp_dirs():
 
     backend_app.UPLOAD_DIR = orig_upload
     backend_app.OUTPUT_DIR = orig_output
+    backend_app.SAMPLES_DIR = orig_samples
     backend_app.WORKSPACE_DIR = orig_workspace
     backend_app.downloader = orig_downloader
     backend_app.renderer = orig_renderer
@@ -58,7 +61,12 @@ def client(temp_dirs):
 
 
 @pytest.fixture
-def sample_video():
+def sample_video(temp_dirs):
     path = os.path.abspath("tests/fixtures/sample.mp4")
     assert os.path.exists(path), f"Sample video not found at {path}"
+    # Copy into temp samples and uploads so test routes can resolve it by filename
+    dest_samples = os.path.join(temp_dirs["samples"], os.path.basename(path))
+    dest_uploads = os.path.join(temp_dirs["uploads"], os.path.basename(path))
+    shutil.copy(path, dest_samples)
+    shutil.copy(path, dest_uploads)
     return path

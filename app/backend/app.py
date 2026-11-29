@@ -8,7 +8,9 @@ import os
 import sys
 import uuid
 import re
+import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any
 from flask import Flask, request, jsonify, send_from_directory, send_file
 from dotenv import load_dotenv
@@ -49,7 +51,18 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(SAMPLES_DIR, exist_ok=True)
 
+RENDER_WORKERS = int(os.environ.get("RENDER_WORKERS", "1"))
+render_executor = ThreadPoolExecutor(max_workers=RENDER_WORKERS)
+tasks_lock = threading.Lock()
 TASKS: Dict[str, Dict[str, Any]] = {}
+
+
+def purge_old_tasks():
+    now = time.time()
+    with tasks_lock:
+        to_del = [tid for tid, t in TASKS.items() if (now - t.get("created_at", now)) > 3600]
+        for tid in to_del:
+            del TASKS[tid]
 
 downloader = YouTubeDownloader(download_dir=UPLOAD_DIR)
 renderer = VideoRenderer(output_dir=OUTPUT_DIR)
@@ -224,10 +237,17 @@ def get_rendered_shorts():
 def analyze_url():
     data = request.json or {}
     url = data.get("url", "").strip()
-    target_duration = float(data.get("target_duration", 38.0))
 
     if not url:
         return jsonify({"success": False, "error": "URL is required"}), 400
+
+    try:
+        target_duration = float(data.get("target_duration", 38.0))
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "error": "target_duration must be numeric"}), 400
+
+    if target_duration < 15.0 or target_duration > 65.0:
+        return jsonify({"success": False, "error": "target_duration must be between 15.0 and 65.0 seconds"}), 400
 
     info = downloader.extract_info(url)
     if not info.get("success"):
@@ -363,17 +383,48 @@ def convert_tanglish():
 @app.route("/api/render-short", methods=["POST"])
 def render_short():
     data = request.json or {}
-    task_id = str(uuid.uuid4())
+
+    # R5: Validate time parameters
+    try:
+        start_time = float(data.get("start_time", 0.0))
+        end_time = float(data.get("end_time", 35.0))
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "error": "start_time and end_time must be numeric"}), 400
+
+    if start_time < 0 or start_time >= end_time:
+        return jsonify({"success": False, "error": "Invalid time range: start_time must be non-negative and less than end_time"}), 400
+
+    clip_duration = end_time - start_time
+    if clip_duration < 5.0 or clip_duration > 65.0:
+        return jsonify({"success": False, "error": f"Clip duration ({clip_duration:.1f}s) must be between 5.0 and 65.0 seconds"}), 400
+
+    # R5: Validate text lengths
+    top_hook_banner = str(data.get("top_hook_banner", "🔥 VIRAL SHORTS CLIP")).strip()
+    badge_text = str(data.get("badge_text", "💡 PRO SECRET")).strip()
+    if len(top_hook_banner) > 80:
+        return jsonify({"success": False, "error": "top_hook_banner exceeds maximum length of 80 characters"}), 400
+    if len(badge_text) > 80:
+        return jsonify({"success": False, "error": "badge_text exceeds maximum length of 80 characters"}), 400
+
+    # R5: Validate subtitles
+    subtitles = data.get("subtitles", [])
+    if not isinstance(subtitles, list):
+        return jsonify({"success": False, "error": "subtitles must be a list"}), 400
+    if len(subtitles) > 500:
+        return jsonify({"success": False, "error": "Exceeded maximum subtitle count (500)"}), 400
+
+    # R5: Validate layout & preset
+    layout_mode = data.get("layout_mode", "blur_bg")
+    if layout_mode not in ("blur_bg", "center_crop"):
+        return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: blur_bg, center_crop"}), 400
+
+    style_preset = data.get("style_preset", "beast_yellow")
+    allowed_presets = ("beast_yellow", "cyber_glow", "clean_glass", "neon_magenta", "fire_gradient")
+    if style_preset not in allowed_presets:
+        return jsonify({"success": False, "error": f"Invalid style_preset '{style_preset}'"}), 400
 
     url = data.get("url")
     filename = data.get("filename")
-    start_time = float(data.get("start_time", 0.0))
-    end_time = float(data.get("end_time", 35.0))
-    top_hook_banner = data.get("top_hook_banner", "🔥 VIRAL SHORTS CLIP")
-    badge_text = data.get("badge_text", "💡 PRO SECRET")
-    subtitles = data.get("subtitles", [])
-    layout_mode = data.get("layout_mode", "blur_bg")
-    style_preset = data.get("style_preset", "beast_yellow")
 
     video_path = None
     if filename:
@@ -401,31 +452,55 @@ def render_short():
             return jsonify({"success": False, "error": f"Video source '{safe_name}' could not be resolved."}), 400
         video_path = found
 
+        # R5: Check end_time against video duration
+        try:
+            v_info = renderer.get_video_info(video_path)
+            v_dur = float(v_info.get("duration", 0.0))
+            if v_dur > 0 and end_time > v_dur + 1.0:
+                return jsonify({"success": False, "error": f"end_time ({end_time:.1f}s) exceeds video duration ({v_dur:.1f}s)"}), 400
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Failed to probe video file: {str(e)}"}), 400
+
     if not video_path and not url:
         return jsonify({"success": False, "error": "Either video URL or valid filename is required."}), 400
 
-    TASKS[task_id] = {
-        "status": "queued",
-        "progress": 5,
-        "message": "Initializing render task...",
-        "result": None,
-        "error": None
-    }
+    task_id = str(uuid.uuid4())
+    purge_old_tasks()
+
+    # R4: Enqueue task under thread lock with queue position calculation
+    with tasks_lock:
+        queued_count = sum(1 for t in TASKS.values() if t.get("status") in ("queued", "running"))
+        msg = f"Queued (position {queued_count + 1})..." if queued_count > 0 else "Initializing render task..."
+        TASKS[task_id] = {
+            "task_id": task_id,
+            "status": "queued",
+            "progress": 5,
+            "message": msg,
+            "result": None,
+            "error": None,
+            "created_at": time.time()
+        }
 
     def run_render_task():
         try:
+            with tasks_lock:
+                TASKS[task_id]["status"] = "running"
+                TASKS[task_id]["message"] = "Processing video source..."
+
             resolved_video_path = video_path
             if not resolved_video_path and url:
-                TASKS[task_id]["progress"] = 10
-                TASKS[task_id]["message"] = "Downloading YouTube video stream..."
+                with tasks_lock:
+                    TASKS[task_id]["progress"] = 10
+                    TASKS[task_id]["message"] = "Downloading YouTube video stream..."
                 resolved_video_path = downloader.download_video(url, output_filename=f"{task_id}.mp4")
 
             if not resolved_video_path or not os.path.exists(resolved_video_path):
                 raise FileNotFoundError(f"Video source could not be resolved.")
 
             def update_progress(p, msg):
-                TASKS[task_id]["progress"] = p
-                TASKS[task_id]["message"] = msg
+                with tasks_lock:
+                    TASKS[task_id]["progress"] = p
+                    TASKS[task_id]["message"] = msg
 
             out_filename = f"short_{task_id[:8]}.mp4"
             render_res = renderer.render_short_video(
@@ -441,27 +516,30 @@ def render_short():
                 progress_callback=update_progress
             )
 
-            TASKS[task_id]["status"] = "done"
-            TASKS[task_id]["progress"] = 100
-            TASKS[task_id]["message"] = "Short video rendering complete!"
-            TASKS[task_id]["result"] = render_res
+            with tasks_lock:
+                TASKS[task_id]["status"] = "done"
+                TASKS[task_id]["progress"] = 100
+                TASKS[task_id]["message"] = "Short video rendering complete!"
+                TASKS[task_id]["result"] = render_res
 
         except Exception as e:
-            TASKS[task_id]["status"] = "error"
-            TASKS[task_id]["error"] = str(e)
-            TASKS[task_id]["message"] = f"Rendering error: {e}"
+            with tasks_lock:
+                TASKS[task_id]["status"] = "error"
+                TASKS[task_id]["error"] = str(e)
+                TASKS[task_id]["message"] = f"Rendering error: {e}"
 
-    thread = threading.Thread(target=run_render_task, daemon=True)
-    thread.start()
+    # R4: Submit to bounded ThreadPoolExecutor
+    render_executor.submit(run_render_task)
     return jsonify({"success": True, "task_id": task_id})
 
 
 @app.route("/api/progress/<task_id>", methods=["GET"])
 def get_progress(task_id):
-    task = TASKS.get(task_id)
-    if not task:
-        return jsonify({"success": False, "error": "Task not found"}), 404
-    return jsonify(task)
+    with tasks_lock:
+        task = TASKS.get(task_id)
+        if not task:
+            return jsonify({"success": False, "error": "Task not found"}), 404
+        return jsonify(dict(task))
 
 
 @app.route("/api/download/<path:filename>", methods=["GET"])
