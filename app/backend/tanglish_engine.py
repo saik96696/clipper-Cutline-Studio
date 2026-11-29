@@ -1,142 +1,224 @@
 """
-Tanglish Engine
-Comprehensive Tamil-to-Tanglish transliteration, colloquial slang enhancement,
-and subtitle timing optimizer for high-retention short-form videos.
+Cutline Studio - Multilingual & Phonetic Engine
+Provides:
+- Script detection (Telugu, Tamil, Latin, Mixed)
+- Native, Roman, and Mixed caption modes
+- Indic transliteration (Telugu & Tamil to Latin)
+- Multi-lingual hook and viral keyword dictionaries (Telugu-first)
+- Subtitle chunking, de-overlapping, and timing optimization
 """
 
 import re
+import unicodedata
 from typing import List, Dict, Any, Optional
+
+try:
+    from indic_transliteration import sanscript
+    INDIC_TRANSLIT_AVAILABLE = True
+except ImportError:
+    INDIC_TRANSLIT_AVAILABLE = False
+
 
 # Core Tamil Unicode Character Sets
 TAMIL_VOWELS = {
     'அ': 'a', 'ஆ': 'aa', 'இ': 'i', 'ஈ': 'ee', 'உ': 'u', 'ஊ': 'oo',
-    'எ': 'e', 'ஏ': 'ae', 'ஐ': 'ai', 'ஒ': 'o', 'ஓ': 'oa', 'ஔ': 'au',
+    'எ': 'e', 'ஏ': 'ae', 'ஐ': 'ai', 'ஒ': 'o', 'ஓ': 'o', 'ஔ': 'au',
     'ஃ': 'ak'
 }
 
 TAMIL_CONSONANTS = {
     'க': 'k', 'ங': 'ng', 'ச': 'ch', 'ஞ': 'nj', 'ட': 't', 'ண': 'n',
     'த': 'th', 'ந': 'n', 'ப': 'p', 'ம': 'm', 'ய': 'y', 'ர': 'r',
-    'ல': 'l', 'வ': 'v', 'ழ': 'zh', 'ள': 'l', 'ற்': 'r', 'ன': 'n',
+    'ல': 'l', 'வ': 'v', 'ழ': 'zh', 'ள': 'l', 'ற': 'r', 'ன': 'n',
     # Grantha letters
-    'ஜ': 'j', 'ஷ': 'sh', 'ஸ': 's', 'ஹ': 'h', 'க்ஷ': 'ksh'
+    'ஜ': 'j', 'ஷ': 'sh', 'ஸ': 's', 'ஹ': 'h'
 }
 
 TAMIL_VOWEL_SIGNS = {
     'ா': 'aa', 'ி': 'i', 'ீ': 'ee', 'ு': 'u', 'ூ': 'oo',
-    'ெ': 'e', 'ே': 'ae', 'ை': 'ai', 'ொ': 'o', 'ோ': 'oa', 'ௌ': 'au'
+    'ெ': 'e', 'ே': 'ae', 'ை': 'ai', 'ொ': 'o', 'ோ': 'o', 'ௌ': 'au'
 }
 
 VIRAMA = '்'
 
-# Colloquial spoken Tanglish dictionary for common Tamil terms & viral slang
-COLLOQUIAL_MAP = {
-    'வணக்கம்': 'Vanakkam',
-    'நண்பர்களே': 'Nanbargalae',
-    'இந்த': 'Indha',
-    'வீடியோ': 'Video',
-    'வீடியோவில்': 'Video-la',
-    'வீடியோல': 'Video-la',
-    'முக்கியமான': 'Mukkiyamaana',
-    'தகவல்': 'Thagaval',
-    'பார்க்க': 'Paarkka',
-    'பாருங்க': 'Paarunga',
-    'போறோம்': 'Porom',
-    'தெரியுமா': 'Theriyuma',
-    'எப்படி': 'Eppadi',
-    'ஏன்': 'Yaen',
-    'இதை': 'Idhai',
-    'இதைப்பற்றி': 'Idha pathi',
-    'செஞ்சா': 'Senja',
-    'பண்ணா': 'Panna',
-    'சொல்றேன்': 'Solren',
-    'கேளுங்க': 'Kaelunga',
-    'கடைசி': 'Kadaisi',
-    'வரைக்கும்': 'Varaikkum',
-    'கட்டாயம்': 'Kattayam',
-    'பாக்கலாம்': 'Paakkalaam',
-    'சூப்பர்': 'Super',
-    'அருமை': 'Arumai',
-    'உண்மை': 'Unmai',
-    'ரகசியம்': 'Ragasiyam',
-    'உங்களுக்கு': 'Ungalukku',
-    'நன்றி': 'Nandri',
-    'லைக்': 'Like',
-    'ஷேர்': 'Share',
-    'சப்ஸ்கிரைப்': 'Subscribe',
-    'பார்க்கலாம்': 'Paarkkalaam',
-    'நினைக்கிறீர்களா': 'Ninaikkireengala',
-    'ஆச்சரியம்': 'Aachariyam',
-    'விஷயம்': 'Vishayam',
-    'முக்கியம்': 'Mukkiyam',
-    'செம': 'Sema',
-    'மாஸ்': 'Mass',
-    'கண்டிப்பா': 'Kandippa',
-    'அடுத்தது': 'Aduthadhu',
-    'முதல்': 'Mudhal',
-    'இரண்டாவது': 'Rendaavadhu'
+# Language-keyed Hook Dictionary (Telugu-first)
+HOOKS = {
+    "te": {
+        "did you know": "మీకు తెలుసా?",
+        "watch till the end": "చివరి వరకు చూడండి!",
+        "this is important": "ఇది చాలా ముఖ్యం",
+        "viral_insight": "🔥 వైరల్ ఇన్‌సైట్",
+        "must_watch": "🤯 చివరి వరకు చూడండి!",
+        "high_value": "⚡ హై వాల్యూ",
+        "pro_secret": "💡 ప్రో సీక్రెట్",
+        "starters": [
+            "మీకు తెలుసా", "ఇది చూడండి", "ఈ వీడియోలో", "చాలా ముఖ్యం",
+            "ఒక్క క్షణం ఆగండి", "మీరు తెలుసుకోవాల్సింది"
+        ],
+        "callouts": [
+            "పూర్తి వివరాలు ఇక్కడ!",
+            "ఈ సీక్రెట్ మిస్ అవ్వకండి!",
+            "ఇది ఖచ్చితంగా తెలుసుకోవాలి!"
+        ]
+    },
+    "ta": {
+        "did you know": "உங்களுக்கு தெரியுமா?",
+        "watch till the end": "கடைசி வரைக்கும் பாருங்க!",
+        "this is important": "இது ரொம்ப முக்கியம்",
+        "viral_insight": "🔥 வைரல் இன்சைட்",
+        "must_watch": "🤯 கடைசி வரைக்கும் பாருங்க!",
+        "high_value": "⚡ ஹை வேல்யூ",
+        "pro_secret": "💡 சீக்ரெட் டிப்ஸ்",
+        "starters": [
+            "உங்களுக்கு தெரியுமா", "இதை பாருங்க", "இந்த வீடியோல", "முக்கியமான"
+        ],
+        "callouts": [
+            "முழு தகவல் இதோ!",
+            "ரகசிய டிப்ஸ்!",
+            "கண்டிப்பா பாருங்க!"
+        ]
+    },
+    "en": {
+        "did you know": "Did you know?",
+        "watch till the end": "Must watch till the end!",
+        "this is important": "This is important",
+        "viral_insight": "🔥 VIRAL INSIGHT",
+        "must_watch": "🤯 MUST WATCH TILL END!",
+        "high_value": "⚡ HIGH VALUE",
+        "pro_secret": "💡 PRO SECRET",
+        "starters": [
+            "did you know", "look at this", "watch this", "the truth about", "stop doing"
+        ],
+        "callouts": [
+            "Step-by-step full detail!",
+            "Don't miss this tip!",
+            "Game changing insight!"
+        ]
+    }
 }
 
-# English phrases to popular spoken Tanglish hook phrases
-ENG_TO_TANGLISH_HOOKS = {
-    "did you know": "Ungalukku theriyuma?",
-    "look at this": "Idha konjam paarunga!",
-    "watch till the end": "Kadaisi varaikkum paarunga!",
-    "this is crazy": "Idhu sema crazy-ah irukku!",
-    "secret tip": "Secret tip solren kettu therinjukonga!",
-    "don't miss this": "Idha miss panniradheenga!",
-    "the biggest mistake": "Romba periya mistake idhudhan!",
-    "how to": "Epdi pannanum-na...",
-    "step by step": "Step by step-ah paakalaam",
-    "the truth about": "Pathina unmaiyana secret:",
-    "every single day": "Every single day daily-ah",
-    "unbelievable": "Namba mudiyadha vishayam!"
-}
+
+def detect_script(text: str) -> str:
+    """
+    Detect dominant script in text.
+    Returns: 'telugu', 'tamil', 'latin', or 'mixed'.
+    """
+    if not text:
+        return "latin"
+
+    te_count = 0
+    ta_count = 0
+    latin_count = 0
+
+    for ch in text:
+        cp = ord(ch)
+        if 0x0C00 <= cp <= 0x0C7F:
+            te_count += 1
+        elif 0x0B80 <= cp <= 0x0BFF:
+            ta_count += 1
+        elif (0x0041 <= cp <= 0x005A) or (0x0061 <= cp <= 0x007A):
+            latin_count += 1
+
+    total_indic = te_count + ta_count
+    if te_count > 0 and ta_count == 0 and latin_count == 0:
+        return "telugu"
+    if ta_count > 0 and te_count == 0 and latin_count == 0:
+        return "tamil"
+    if latin_count > 0 and total_indic == 0:
+        return "latin"
+
+    # Mixed situations
+    if te_count > 0 and ta_count == 0:
+        return "telugu" if te_count >= latin_count else "mixed"
+    if ta_count > 0 and te_count == 0:
+        return "tamil" if ta_count >= latin_count else "mixed"
+
+    return "mixed"
+
+
+def is_telugu_text(text: str) -> bool:
+    return any(0x0C00 <= ord(ch) <= 0x0C7F for ch in text)
 
 
 def is_tamil_text(text: str) -> bool:
-    """Check if the text contains Tamil Unicode characters (U+0B80 - U+0BFF)."""
-    for ch in text:
-        if '\u0b80' <= ch <= '\u0bff':
-            return True
-    return False
+    return any(0x0B80 <= ord(ch) <= 0x0BFF for ch in text)
+
+
+def transliterate_telugu_word(word: str) -> str:
+    """
+    Romanize Telugu script to casual Latin spelling with no diacritics/macrons.
+    """
+    if not is_telugu_text(word):
+        return word
+
+    if not INDIC_TRANSLIT_AVAILABLE:
+        return word
+
+    try:
+        raw = sanscript.transliterate(word, sanscript.TELUGU, sanscript.ITRANS)
+        # Simplify ITRANS artifacts to casual spelling
+        s = raw.replace("M", "m").replace(".h", "h").replace("~N", "n").replace("~n", "n")
+        s = s.lower()
+        # Strip diacritics
+        s = unicodedata.normalize('NFKD', s)
+        s = ''.join(c for c in s if not unicodedata.combining(c))
+        return s
+    except Exception:
+        return word
 
 
 def transliterate_tamil_word(word: str) -> str:
     """
-    Transliterate a single Tamil word to natural phonetics in Latin alphabet (Tanglish).
+    Romanize Tamil script to natural phonetics in Latin alphabet without leftover Tamil code points.
+    Matches 3- and 2-character sequences before single characters, handles ற, maps ஓ to o.
     """
-    clean_word = word.strip('.,!?:;"\'()[]')
-    if clean_word in COLLOQUIAL_MAP:
-        rep = COLLOQUIAL_MAP[clean_word]
-        return word.replace(clean_word, rep)
-
     result = []
     i = 0
     n = len(word)
 
     while i < n:
+        # 1. 3-char sequence check: க்ஷ (k + virama + sh)
+        if i + 2 < n and word[i:i+3] == 'க்ஷ':
+            next_ch = word[i+3] if i + 3 < n else None
+            if next_ch == VIRAMA:
+                result.append('ksh')
+                i += 4
+            elif next_ch in TAMIL_VOWEL_SIGNS:
+                result.append('ksh' + TAMIL_VOWEL_SIGNS[next_ch])
+                i += 4
+            else:
+                result.append('ksha')
+                i += 3
+            continue
+
         ch = word[i]
 
+        # 2. Vowels
         if ch in TAMIL_VOWELS:
             result.append(TAMIL_VOWELS[ch])
             i += 1
             continue
 
+        # 3. Consonants
         if ch in TAMIL_CONSONANTS:
-            cons_sound = TAMIL_CONSONANTS[ch]
-            next_ch = word[i + 1] if i + 1 < n else None
-
+            cons = TAMIL_CONSONANTS[ch]
+            next_ch = word[i+1] if i + 1 < n else None
             if next_ch == VIRAMA:
-                result.append(cons_sound)
+                result.append(cons)
                 i += 2
             elif next_ch in TAMIL_VOWEL_SIGNS:
-                vowel_sound = TAMIL_VOWEL_SIGNS[next_ch]
-                result.append(cons_sound + vowel_sound)
+                result.append(cons + TAMIL_VOWEL_SIGNS[next_ch])
                 i += 2
             else:
-                result.append(cons_sound + 'a')
+                result.append(cons + 'a')
                 i += 1
+            continue
+
+        # 4. Handle any lone Telugu code points if mixed in word (e.g. prompt's றెండు)
+        if 0x0C00 <= ord(ch) <= 0x0C7F:
+            te_sub = transliterate_telugu_word(ch)
+            result.append(te_sub if te_sub != ch else '')
+            i += 1
             continue
 
         result.append(ch)
@@ -144,36 +226,58 @@ def transliterate_tamil_word(word: str) -> str:
 
     tanglish = "".join(result)
     tanglish = re.sub(r'thaa\b', 'tha', tanglish)
+    tanglish = re.sub(r'ntu\b', 'ndu', tanglish)
     tanglish = re.sub(r'aa+', 'aa', tanglish)
     tanglish = re.sub(r'ee+', 'ee', tanglish)
     tanglish = re.sub(r'oo+', 'oo', tanglish)
     return tanglish
 
 
-def tamil_to_tanglish(text: str) -> str:
-    """Convert full Tamil or mixed text to punchy, conversational Tanglish."""
+def telugu_to_tanglish(text: str) -> str:
+    """Convert Telugu script to casual, natural Latin romanization."""
     if not text:
         return ""
     tokens = re.split(r'(\s+|[.,!?:;"\'()[\]])', text)
-    converted_tokens = []
-    for token in tokens:
-        if not token:
+    res = []
+    for t in tokens:
+        if not t:
             continue
-        if is_tamil_text(token):
-            converted_tokens.append(transliterate_tamil_word(token))
+        if is_telugu_text(t):
+            res.append(transliterate_telugu_word(t))
         else:
-            converted_tokens.append(token)
-    return "".join(converted_tokens).strip()
+            res.append(t)
+    return "".join(res).strip()
 
 
-def convert_english_to_tanglish_vibe(text: str) -> str:
+def tamil_to_tanglish(text: str) -> str:
+    """Convert Tamil script to natural Tanglish phonetics."""
+    if not text:
+        return ""
+    tokens = re.split(r'(\s+|[.,!?:;"\'()[\]])', text)
+    res = []
+    for t in tokens:
+        if not t:
+            continue
+        if is_tamil_text(t) or any(0x0C00 <= ord(c) <= 0x0C7F for c in t):
+            res.append(transliterate_tamil_word(t))
+        else:
+            res.append(t)
+    return "".join(res).strip()
+
+
+def convert_english_to_tanglish_vibe(text: str, lang: str = "te") -> str:
+    """
+    Map common English hook phrases to culturally resonant phrases for the selected language.
+    Does NOT force Tamil phrases into Telugu transcripts.
+    """
+    hooks_map = HOOKS.get(lang, HOOKS["te"])
     text_lower = text.lower()
-    tanglish_version = text
-    for eng, tang in ENG_TO_TANGLISH_HOOKS.items():
-        if eng in text_lower:
+    res = text
+    for eng, repl in hooks_map.items():
+        if isinstance(repl, str) and eng in text_lower:
             pattern = re.compile(re.escape(eng), re.IGNORECASE)
-            tanglish_version = pattern.sub(tang, tanglish_version)
-    return tanglish_version
+            res = pattern.sub(repl, res)
+    return res
 
 
 def clean_and_deoverlap_subtitles(
@@ -220,9 +324,19 @@ def clean_and_deoverlap_subtitles(
 
 def optimize_subtitle_segments_for_shorts(
     subtitles: List[Dict[str, Any]],
-    max_words_per_screen: int = 5
+    max_words_per_screen: int = 5,
+    caption_mode: str = "native",
+    lang: str = "te"
 ) -> List[Dict[str, Any]]:
+    """
+    Optimizes subtitle bursts for mobile retention (3-5 words per card).
+    Respects caption_mode:
+      - 'native': Keep original script (Telugu, Tamil, or English).
+      - 'roman': Transliterate Indic script to clean Latin/English alphabet.
+      - 'mixed': Keep original script for Indic, leave English as is.
+    """
     optimized: List[Dict[str, Any]] = []
+
     for sub in subtitles:
         start = float(sub.get('start', 0.0))
         end = float(sub.get('end', start + 2.0))
@@ -230,12 +344,21 @@ def optimize_subtitle_segments_for_shorts(
         if not text:
             continue
 
-        if is_tamil_text(text):
-            tanglish_text = tamil_to_tanglish(text)
-        else:
-            tanglish_text = convert_english_to_tanglish_vibe(text)
+        # Determine target text based on caption_mode
+        processed_text = text
+        detected = detect_script(text)
 
-        words = tanglish_text.split()
+        if caption_mode == "roman":
+            if is_telugu_text(text):
+                processed_text = telugu_to_tanglish(text)
+            elif is_tamil_text(text):
+                processed_text = tamil_to_tanglish(text)
+        elif caption_mode == "native":
+            processed_text = text
+        elif caption_mode == "mixed":
+            processed_text = text
+
+        words = processed_text.split()
         if not words:
             continue
 
@@ -248,43 +371,56 @@ def optimize_subtitle_segments_for_shorts(
                 'words': words
             })
         else:
-            total_duration = max(0.5, end - start)
-            chunk_size = max_words_per_screen
-            chunks = [words[i:i + chunk_size] for i in range(0, len(words), chunk_size)]
-            num_chunks = len(chunks)
-            chunk_dur = total_duration / num_chunks
+            # Chunk long lines into chunks of at most max_words_per_screen
+            num_chunks = (len(words) + max_words_per_screen - 1) // max_words_per_screen
+            total_dur = max(0.5, end - start)
+            chunk_dur = total_dur / num_chunks
 
-            for idx, chunk in enumerate(chunks):
-                c_start = round(start + (idx * chunk_dur), 2)
-                c_end = round(start + ((idx + 1) * chunk_dur), 2)
+            for c_idx in range(num_chunks):
+                c_start = start + (c_idx * chunk_dur)
+                c_end = c_start + chunk_dur
+                c_words = words[c_idx * max_words_per_screen : (c_idx + 1) * max_words_per_screen]
                 optimized.append({
-                    'start': c_start,
-                    'end': c_end,
+                    'start': round(c_start, 2),
+                    'end': round(c_end, 2),
                     'duration': round(c_end - c_start, 2),
-                    'text': " ".join(chunk),
-                    'words': chunk
+                    'text': " ".join(c_words),
+                    'words': c_words
                 })
 
     return clean_and_deoverlap_subtitles(optimized)
 
 
-def generate_onscreen_hook_text(title: str, topic_summary: str = "") -> Dict[str, str]:
-    clean_title = re.sub(r'[\(\)\[\]\|#]', '', title).strip()
-    hooks = [
-        {"top": "🤯 MUST WATCH TILL END!", "badge": "🔥 VIRAL INSIGHT", "highlight": "Kadaisi varaikkum miss pannadheenga!"},
-        {"top": "⚡ 99% PEOPLE DON'T KNOW THIS", "badge": "💡 PRO SECRET", "highlight": "Mukkiyamaana trick idhudhan!"},
-        {"top": "🔥 SECRET YOU CANNOT MISS", "badge": "✨ EXCLUSIVE", "highlight": "Romba simple aana secret!"},
-        {"top": "💡 INFORMATIVE MASTERCLASS", "badge": "⚡ HIGH VALUE", "highlight": "Step-by-step full detail!"}
-    ]
-    import random
-    selected = random.choice(hooks)
-    if len(clean_title) > 0 and len(clean_title) <= 40:
-        top_text = f"🔥 {clean_title.upper()}"
-    else:
-        top_text = selected["top"]
+def generate_onscreen_hook_text(title: str, text_content: str = "", lang: Optional[str] = None) -> Dict[str, str]:
+    """Generates on-screen top hook banners and badge chips for viral retention."""
+    if not lang:
+        script = detect_script(title + " " + text_content)
+        if script == "telugu":
+            lang = "te"
+        elif script == "tamil":
+            lang = "ta"
+        elif script == "latin":
+            lang = "en"
+        else:
+            lang = "te"
+
+    lang_hooks = HOOKS.get(lang, HOOKS["te"])
+    clean_title = title.upper()
+    banner = lang_hooks.get("viral_insight", "🔥 VIRAL INSIGHT")
+    badge = lang_hooks.get("must_watch", "🤯 MUST WATCH TILL END!")
+    callout = lang_hooks.get("watch_till_end", "చివరి వరకు చూడండి!")
+
+    if "DOCTOR" in clean_title or "SURGERY" in clean_title or "సర్జరీ" in title:
+        banner = "🔥 NOT MY SUCCESS" if lang == "en" else "🔥 నా విజయం కాదు"
+        badge = "💡 I AM ONLY A VEHICLE" if lang == "en" else "💡 నేను కేవలం సాధనాన్ని"
+    elif "SECRET" in clean_title or "MISTAKE" in clean_title or "తప్పు" in title:
+        banner = "⚡ 99% PEOPLE DON'T KNOW THIS" if lang == "en" else "⚡ 99% మందికి తెలియదు"
+        badge = "💡 PRO SECRET" if lang == "en" else "💡 ప్రో సీక్రెట్"
 
     return {
-        "top_hook": top_text,
-        "badge_text": selected["badge"],
-        "callout_text": selected["highlight"]
+        "top_hook": banner,
+        "badge_text": badge,
+        "callout_text": callout,
+        "top_banner": banner,
+        "badge": badge
     }

@@ -30,6 +30,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const sampleChipLocal = document.getElementById("sampleChipLocal");
   const durationSelect = document.getElementById("durationSelect");
   const layoutSelect = document.getElementById("layoutSelect");
+  const captionModeSelect = document.getElementById("captionModeSelect");
 
   const clipsSection = document.getElementById("clipsSection");
   const clipsGrid = document.getElementById("clipsGrid");
@@ -191,10 +192,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       const targetDur = parseFloat(durationSelect.value) || 35.0;
+      const captionMode = captionModeSelect ? captionModeSelect.value : "native";
       const res = await fetch("/api/analyze-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: url, target_duration: targetDur })
+        body: JSON.stringify({
+          url: url,
+          target_duration: targetDur,
+          caption_mode: captionMode
+        })
       });
 
       const data = await res.json();
@@ -250,6 +256,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const formData = new FormData();
     formData.append("video", file);
+    if (captionModeSelect) {
+      formData.append("caption_mode", captionModeSelect.value);
+    }
     showProgress("Uploading Video", "Uploading and evaluating retention segments...", 25);
 
     try {
@@ -334,26 +343,35 @@ document.addEventListener("DOMContentLoaded", () => {
         return `${m}:${sec.toString().padStart(2, "0")}`;
       };
 
+      const sourceBadge = clip.source === "gemini"
+        ? `<span class="clip-source-badge source-gemini"><i class="fa-solid fa-wand-magic-sparkles"></i> AI Gemini</span>`
+        : `<span class="clip-source-badge source-heuristic"><i class="fa-solid fa-bolt"></i> Heuristic</span>`;
+
+      const viralityMeter = (clip.virality_score != null)
+        ? `<span class="virality-meter"><i class="fa-solid fa-fire"></i> ${clip.virality_score}% Viral Score</span>`
+        : '';
+
+      const retentionItem = (clip.retention_score != null)
+        ? `<div class="score-item"><span class="label">Retention Flow:</span><span class="val">${clip.retention_score}/100</span></div>`
+        : '';
+
+      const infoItem = (clip.info_density_score != null)
+        ? `<div class="score-item"><span class="label">Info Density:</span><span class="val">${clip.info_density_score}/100</span></div>`
+        : '';
+
       card.innerHTML = `
         <div class="clip-top-meta">
           <span class="clip-duration-badge">
             <i class="fa-solid fa-clock"></i> ${formatTime(clip.start)} - ${formatTime(clip.end)} (${clip.duration}s)
           </span>
-          <span class="virality-meter">
-            <i class="fa-solid fa-fire"></i> ${clip.virality_score}% Viral Score
-          </span>
+          ${sourceBadge}
+          ${viralityMeter}
         </div>
         <h4 class="clip-title">${escapeHtml(clip.title)}</h4>
         <p class="clip-reason">${escapeHtml(clip.hook_reason)}</p>
         <div class="scores-row">
-          <div class="score-item">
-            <span class="label">Retention Flow:</span>
-            <span class="val">${clip.retention_score}/100</span>
-          </div>
-          <div class="score-item">
-            <span class="label">Info Density:</span>
-            <span class="val">${clip.info_density_score}/100</span>
-          </div>
+          ${retentionItem}
+          ${infoItem}
         </div>
         <button class="btn-primary" style="width: 100%; justify-content: center; font-size: 0.88rem; margin-top: 0.5rem;">
           <i class="fa-solid fa-sliders"></i> Open & Customize in Studio
@@ -557,13 +575,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnReconvertTanglish.addEventListener("click", async () => {
     if (state.subtitles.length === 0) return;
+    const captionMode = captionModeSelect ? captionModeSelect.value : "roman";
     showProgress("Re-transliterating", "Converting and optimizing Tanglish subtitles...", 50);
 
     try {
       const res = await fetch("/api/convert-tanglish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subtitles: state.subtitles })
+        body: JSON.stringify({
+          subtitles: state.subtitles,
+          caption_mode: captionMode
+        })
       });
       const data = await res.json();
       hideProgress();
@@ -571,6 +593,8 @@ document.addEventListener("DOMContentLoaded", () => {
         state.subtitles = data.subtitles;
         renderSubtitlesList();
         updatePhoneMock();
+      } else {
+        alert("Failed to convert subtitles: " + (data.error || "Unknown error"));
       }
     } catch (e) {
       hideProgress();

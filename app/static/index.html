@@ -123,8 +123,14 @@
         </div>
 
         <div class="setting-item">
-          <span class="setting-label"><i class="fa-solid fa-language"></i> Caption language:</span>
-          <span class="lang-tag">Telugu / Tanglish Bilingual</span>
+          <label class="setting-label" for="captionModeSelect">
+            <i class="fa-solid fa-language"></i> Caption script:
+          </label>
+          <select id="captionModeSelect" class="select-custom">
+            <option value="native" selected>Native Script (Telugu/Tamil)</option>
+            <option value="roman">Romanized (Tanglish/Latin)</option>
+            <option value="mixed">Mixed (Native + English)</option>
+          </select>
         </div>
       </div>
 

@@ -21,7 +21,10 @@ load_dotenv()
 
 from app.backend.youtube_downloader import YouTubeDownloader
 from app.backend.retention_analyzer import RetentionAnalyzer
+from app.backend.transcriber import transcribe
 from app.backend.tanglish_engine import (
+    detect_script,
+    telugu_to_tanglish,
     tamil_to_tanglish,
     convert_english_to_tanglish_vibe,
     optimize_subtitle_segments_for_shorts,
@@ -34,6 +37,10 @@ app = Flask(
     static_folder="../static",
     template_folder="../templates"
 )
+
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", 2048))
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 
 UPLOAD_DIR = os.path.abspath("app/uploads")
 OUTPUT_DIR = os.path.abspath("app/outputs")
@@ -97,7 +104,7 @@ def handle_generic_exception(e):
 
 def get_retention_analyzer() -> RetentionAnalyzer:
     api_key = os.getenv("GEMINI_API_KEY")
-    return RetentionAnalyzer(gemini_api_key=api_key)
+    return RetentionAnalyzer(gemini_api_key=api_key, cache_dir=UPLOAD_DIR)
 
 
 @app.route("/")
@@ -236,12 +243,15 @@ def analyze_url():
 
     subs = downloader.fetch_subtitles(url)
     analyzer = get_retention_analyzer()
+    caption_mode = data.get("caption_mode", "native")
     clips = analyzer.analyze_and_find_clips(
         video_duration=info.get("duration", 60.0),
         transcript_segments=subs,
         video_title=info.get("title", ""),
         video_description=info.get("description", ""),
-        target_max_duration=target_duration
+        video_id=info.get("id", ""),
+        target_max_duration=target_duration,
+        caption_mode=caption_mode
     )
 
     return jsonify({
@@ -258,6 +268,96 @@ def analyze_url():
         "raw_subtitles_count": len(subs),
         "clips": clips
     })
+
+
+@app.route("/api/upload-video", methods=["POST"])
+def upload_video():
+    if "video" not in request.files:
+        return jsonify({"success": False, "error": "No video file provided"}), 400
+
+    file = request.files["video"]
+    if not file or not file.filename:
+        return jsonify({"success": False, "error": "No video file selected"}), 400
+
+    orig_filename = file.filename
+    ext = os.path.splitext(orig_filename)[1].lower()
+    if ext not in ALLOWED_VIDEO_EXTENSIONS:
+        return jsonify({
+            "success": False,
+            "error": f"Invalid video extension '{ext}'. Allowed: {', '.join(sorted(ALLOWED_VIDEO_EXTENSIONS))}"
+        }), 400
+
+    unique_id = uuid.uuid4().hex[:10]
+    saved_filename = f"upload_{unique_id}{ext}"
+    saved_path = os.path.join(UPLOAD_DIR, saved_filename)
+    file.save(saved_path)
+
+    display_title = os.path.splitext(os.path.basename(orig_filename))[0]
+
+    try:
+        info = renderer.get_video_info(saved_path)
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Failed to probe uploaded video: {str(e)}"}), 400
+
+    duration = float(info.get("duration", 0.0))
+    if duration <= 0:
+        return jsonify({"success": False, "error": "Uploaded video has zero or invalid duration"}), 400
+
+    subs = []
+    try:
+        subs = transcribe(saved_path)
+    except Exception as e:
+        print(f"Transcription error: {e}")
+        subs = []
+
+    has_captions = bool(subs and len(subs) > 0)
+    caption_mode = request.form.get("caption_mode", "native")
+
+    analyzer = get_retention_analyzer()
+    clips = analyzer.analyze_and_find_clips(
+        video_duration=duration,
+        transcript_segments=subs,
+        video_title=display_title,
+        video_description=f"Local upload: {orig_filename}",
+        video_id=unique_id,
+        target_max_duration=38.0,
+        caption_mode=caption_mode
+    )
+
+    return jsonify({
+        "success": True,
+        "video_info": {
+            "id": unique_id,
+            "title": display_title,
+            "duration": round(duration, 2),
+            "thumbnail": None,
+            "channel": "Local Upload",
+            "url": f"/api/media/{saved_filename}",
+            "filename": saved_filename,
+            "has_captions": has_captions
+        },
+        "raw_subtitles_count": len(subs),
+        "clips": clips,
+        "message": None if has_captions else "No captions found in uploaded video. Heuristic retention segments generated."
+    })
+
+
+@app.route("/api/convert-tanglish", methods=["POST"])
+def convert_tanglish():
+    data = request.json or {}
+    subtitles = data.get("subtitles")
+    if subtitles is None or not isinstance(subtitles, list):
+        return jsonify({"success": False, "error": "Missing or invalid 'subtitles' array"}), 400
+
+    caption_mode = data.get("caption_mode", "native")
+    max_words = int(data.get("max_words_per_screen", 5))
+
+    optimized = optimize_subtitle_segments_for_shorts(
+        subtitles,
+        max_words_per_screen=max_words,
+        caption_mode=caption_mode
+    )
+    return jsonify({"success": True, "subtitles": optimized})
 
 
 @app.route("/api/render-short", methods=["POST"])
