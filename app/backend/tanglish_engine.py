@@ -47,7 +47,7 @@ HOOKS = {
         "did you know": "మీకు తెలుసా?",
         "watch till the end": "చివరి వరకు చూడండి!",
         "this is important": "ఇది చాలా ముఖ్యం",
-        "viral_insight": "🔥 వైరల్ ఇన్‌సైట్",
+        "viral_insight": "🔥 99% మందికి తెలియని అసలు నిజం",
         "must_watch": "🤯 చివరి వరకు చూడండి!",
         "high_value": "⚡ హై వాల్యూ",
         "pro_secret": "💡 ప్రో సీక్రెట్",
@@ -65,7 +65,7 @@ HOOKS = {
         "did you know": "உங்களுக்கு தெரியுமா?",
         "watch till the end": "கடைசி வரைக்கும் பாருங்க!",
         "this is important": "இது ரொம்ப முக்கியம்",
-        "viral_insight": "🔥 வைரல் இன்சைட்",
+        "viral_insight": "🔥 99% பேருக்கு தெரியாத உண்மை",
         "must_watch": "🤯 கடைசி வரைக்கும் பாருங்க!",
         "high_value": "⚡ ஹை வேல்யூ",
         "pro_secret": "💡 சீக்ரெட் டிப்ஸ்",
@@ -391,10 +391,160 @@ def optimize_subtitle_segments_for_shorts(
     return clean_and_deoverlap_subtitles(optimized)
 
 
-def generate_onscreen_hook_text(title: str, text_content: str = "", lang: Optional[str] = None) -> Dict[str, str]:
-    """Generates on-screen top hook banners and badge chips for viral retention."""
+TOPIC_HOOKS = {
+    "medical": {
+        "te": [
+            "🔥 డాక్టర్ చెప్పిన అసలు నిజం",
+            "🩺 ఆరోగ్యం గురించి ఈ రహస్యం తెలుసా?",
+            "⚠️ ఈ ఒక్క తప్పు ప్రాణాలకే ప్రమాదం",
+            "💡 డాక్టర్లు ఎవ్వరూ చెప్పని సీక్రెట్",
+            "🚨 వెంటనే తెలుసుకోవాల్సిన హెల్త్ టిప్"
+        ],
+        "ta": [
+            "🔥 மருத்துவர் சொன்ன அதிர்ச்சி உண்மை",
+            "🩺 உடல்நலம் பற்றி இது உங்களுக்கு தெரியுமா?",
+            "⚠️ இந்த தப்பை ஒருபோதும் செய்யாதீங்க!",
+            "💡 யாரும் சொல்லாத மருத்துவ ரகசியம்",
+            "🚨 உடனடியாக தெரிந்து கொள்ள வேண்டியது"
+        ],
+        "en": [
+            "🔥 WHAT DOCTORS NEVER TOLD YOU",
+            "🩺 THE HEALTH TRUTH YOU MUST KNOW",
+            "⚠️ THIS MISTAKE CAN COST YOUR LIFE",
+            "💡 THE MEDICAL SECRET NO ONE SHARES",
+            "🚨 AN ESSENTIAL HEALTH REVELATION"
+        ]
+    },
+    "wealth": {
+        "te": [
+            "💰 99% మంది చేయని ఆర్థిక సూత్రం",
+            "📈 ధనవంతులు పాటించే అసలు రహస్యం",
+            "⚡ పేదరికం నుండి బయటపడే సీక్రెట్",
+            "💡 ఈ ఒక్క అలవాటు జీవితాన్ని మారుస్తుంది",
+            "🔥 నెలకు లక్షలు సంపాదించే అసలు ట్రిక్"
+        ],
+        "ta": [
+            "💰 99% பேருக்கு தெரியாத பண ரகசியம்",
+            "📈 பணக்காரர்கள் செய்யும் முக்கிய செயல்",
+            "⚡ வாழ்க்கையை மாற்றும் பிசினஸ் ஐடியா",
+            "💡 இந்த ஒரு பழக்கம் மாற்றத்தை தரும்",
+            "🔥 அதிக வருமானம் ஈட்டும் சூத்திரம்"
+        ],
+        "en": [
+            "💰 99% PEOPLE MISS THIS MONEY RULE",
+            "📈 HOW THE WEALTHY ACTUALLY THINK",
+            "⚡ THE SECRET TO FINANCIAL FREEDOM",
+            "💡 ONE HABIT THAT CHANGES YOUR LIFE",
+            "🔥 THE WEALTH BLUEPRINT NO ONE SHARES"
+        ]
+    },
+    "mindset": {
+        "te": [
+            "🔥 జీవితాన్ని మార్చే విలువైన మాట",
+            "💡 ఆలోచనా విధానాన్ని మార్చే క్షణం",
+            "⚡ ఎప్పటికీ మర్చిపోకూడని జీవిత పాఠం",
+            "🚨 ఈ ఒక్క తప్పు అస్సలు చేయకండి",
+            "🤯 జీవితంలో అతిపెద్ద టర్నింగ్ పాయింట్",
+            "📌 ప్రతి ఒక్కరూ తెలుసుకోవాల్సిన విషయం"
+        ],
+        "ta": [
+            "🔥 வாழ்க்கையை மாற்றும் தங்க வார்த்தை",
+            "💡 சிந்தனையை மாற்றும் தருணம்",
+            "⚡ மறக்கவே கூடாத வாழ்க்கை பாடம்",
+            "🚨 இந்த தவறை மட்டும் பண்ணாதீங்க",
+            "🤯 வாழ்க்கையின் மிகப்பெரிய திருப்புமுனை",
+            "📌 அனைவரும் தெரிந்து கொள்ள வேண்டியது"
+        ],
+        "en": [
+            "🔥 THE LESSON THAT CHANGES EVERYTHING",
+            "💡 THE MINDSET SHIFT YOU NEED TODAY",
+            "⚡ NEVER FORGET THIS LIFE LESSON",
+            "🚨 DO NOT MAKE THIS ONE MISTAKE",
+            "🤯 THE BIGGEST TURNING POINT",
+            "📌 WHAT EVERYONE NEEDS TO HEAR"
+        ]
+    },
+    "general": {
+        "te": [
+            "🔥 99% మందికి తెలియని అసలు నిజం",
+            "⚡ చివరి వరకు చూస్తేనే అర్థమవుతుంది",
+            "📌 ప్రతి ఒక్కరూ తెలుసుకోవాల్సిన విషయం",
+            "🚨 ఈ ఒక్క తప్పు అస్సలు చేయకండి",
+            "💡 ఆలోచనా విధానాన్ని మార్చే క్షణం",
+            "🤯 అసలు నిజం తెలిస్తే షాక్ అవుతారు",
+            "🎯 ఎవ్వరూ చెప్పని అసలు సీక్రెట్",
+            "⚠️ ఈ విషయం తెలిస్తే ఆశ్చర్యపోతారు"
+        ],
+        "ta": [
+            "🔥 99% பேருக்கு தெரியாத உண்மை",
+            "⚡ கடைசி வரைக்கும் பார்த்தா புரியும்",
+            "📌 அனைவரும் தெரிந்து கொள்ள வேண்டியது",
+            "🚨 இந்த தவறை மட்டும் பண்ணாதீங்க",
+            "💡 சிந்தனையை மாற்றும் தருணம்",
+            "🤯 உண்மை தெரிந்தால் ஆச்சரியப்படுவீர்கள்",
+            "🎯 யாரும் சொல்லாத சீக்ரெட்",
+            "⚠️ இந்த விஷயம் உங்களை வியக்க வைக்கும்"
+        ],
+        "en": [
+            "🔥 99% OF PEOPLE DON'T KNOW THIS",
+            "⚡ WAIT TILL THE VERY END",
+            "📌 WHAT EVERYONE NEEDS TO KNOW",
+            "🚨 NEVER MAKE THIS ONE MISTAKE",
+            "💡 THE ONE INSIGHT YOU NEED",
+            "🤯 YOU WON'T BELIEVE WHAT HAPPENS",
+            "🎯 THE SECRET NOBODY TALKS ABOUT",
+            "⚠️ WATCH THIS BEFORE IT'S TOO LATE"
+        ]
+    }
+}
+
+BADGE_ROTATION = {
+    "te": [
+        "💡 ప్రో సీక్రెట్",
+        "🔥 మోస్ట్ వైరల్",
+        "⚡ హై వాల్యూ",
+        "📌 తప్పక చూడండి",
+        "🤯 మైండ్ బ్లోయింగ్",
+        "💎 గోల్డెన్ టిప్",
+        "🎯 లైఫ్ లెసన్",
+        "🚨 అత్యంత ముఖ్యం"
+    ],
+    "ta": [
+        "💡 சீக்ரெட் டிப்ஸ்",
+        "🔥 வைரல் தகவல்",
+        "⚡ ஹை வேல்யூ",
+        "📌 கண்டிப்பா பாருங்க",
+        "🤯 ஆச்சரியம்",
+        "💎 கோல்டன் டிப்",
+        "🎯 வாழ்க்கை பாடம்",
+        "🚨 மிகவும் முக்கியம்"
+    ],
+    "en": [
+        "💡 PRO SECRET",
+        "🔥 MOST VIRAL",
+        "⚡ HIGH VALUE",
+        "📌 MUST WATCH",
+        "🤯 MIND BLOWN",
+        "💎 GOLDEN ADVICE",
+        "🎯 LIFE LESSON",
+        "🚨 TOP INSIGHT"
+    ]
+}
+
+
+def generate_onscreen_hook_text(
+    title: str,
+    text_content: str = "",
+    lang: Optional[str] = None,
+    clip_index: int = 0
+) -> Dict[str, str]:
+    """
+    Generates dynamic on-screen top hook banners and badge chips tailored to the clip's
+    specific transcript content. Rotates distinct headlines so no two clips in a session share text.
+    """
+    combined = (title + " " + text_content).strip()
     if not lang:
-        script = detect_script(title + " " + text_content)
+        script = detect_script(combined)
         if script == "telugu":
             lang = "te"
         elif script == "tamil":
@@ -404,18 +554,34 @@ def generate_onscreen_hook_text(title: str, text_content: str = "", lang: Option
         else:
             lang = "te"
 
-    lang_hooks = HOOKS.get(lang, HOOKS["te"])
-    clean_title = title.upper()
-    banner = lang_hooks.get("viral_insight", "🔥 VIRAL INSIGHT")
-    badge = lang_hooks.get("must_watch", "🤯 MUST WATCH TILL END!")
-    callout = lang_hooks.get("watch_till_end", "చివరి వరకు చూడండి!")
+    lower_comb = combined.lower()
 
-    if "DOCTOR" in clean_title or "SURGERY" in clean_title or "సర్జరీ" in title:
-        banner = "🔥 NOT MY SUCCESS" if lang == "en" else "🔥 నా విజయం కాదు"
-        badge = "💡 I AM ONLY A VEHICLE" if lang == "en" else "💡 నేను కేవలం సాధనాన్ని"
-    elif "SECRET" in clean_title or "MISTAKE" in clean_title or "తప్పు" in title:
-        banner = "⚡ 99% PEOPLE DON'T KNOW THIS" if lang == "en" else "⚡ 99% మందికి తెలియదు"
-        badge = "💡 PRO SECRET" if lang == "en" else "💡 ప్రో సీక్రెట్"
+    # Detect semantic domain
+    med_keys = ["డాక్టర్", "సర్జరీ", "ఆపరేషన్", "ఆరోగ్యం", "హాస్పిటల్", "వ్యాధి", "గుండె", "నొప్పి", "మందు", "ట్రీట్మెంట్", "క్యాన్సర్", "doctor", "surgery", "operation", "health", "hospital", "heart", "pain", "medical", "treatment", "medicine", "maruthuvar", "உடல்நலம்", "மருத்துவர்"]
+    wealth_keys = ["డబ్బు", "పైసలు", "బిజినెస్", "మనీ", "సంపాదన", "ఆదాయం", "ధనం", "ధనవంతు", "రిచ్", "లాభం", "money", "business", "rich", "wealth", "earn", "income", "profit", "investment", "panam", "பணம்", "தொழில்"]
+    mindset_keys = ["జీవితం", "పాఠం", "విజయం", "ఓటమి", "ప్రేమ", "సంబంధం", "మనసు", "ఆలోచన", "మోటివేషన్", "కష్టం", "నమ్మకం", "స్నేహం", "లైఫ్", "life", "mindset", "success", "motivation", "lesson", "relationship", "love", "failure", "friend", "advice", "வாழ்க்கை", "வெற்றி"]
+
+    if any(k in lower_comb for k in med_keys):
+        topic = "medical"
+    elif any(k in lower_comb for k in wealth_keys):
+        topic = "wealth"
+    elif any(k in lower_comb for k in mindset_keys):
+        topic = "mindset"
+    else:
+        topic = "general"
+
+    topic_pool = TOPIC_HOOKS.get(topic, TOPIC_HOOKS["general"]).get(lang, TOPIC_HOOKS["general"]["te"])
+    banner = topic_pool[clip_index % len(topic_pool)]
+
+    badges = BADGE_ROTATION.get(lang, BADGE_ROTATION["te"])
+    badge = badges[clip_index % len(badges)]
+
+    callouts = {
+        "te": "చివరి వరకు చూడండి!",
+        "ta": "கடைசி வரைக்கும் பாருங்க!",
+        "en": "Watch till the end!"
+    }
+    callout = callouts.get(lang, "చివరి వరకు చూడండి!")
 
     return {
         "top_hook": banner,

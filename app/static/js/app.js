@@ -735,7 +735,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <div style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
             Size: ${s.size_mb} MB &bull; 1080x1920 (9:16 Vertical)
           </div>
-          <div style="display: flex; gap: 0.5rem; margin-top: auto;">
+          <div style="display: flex; gap: 0.5rem; margin-top: auto; align-items: center;">
             <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="flex: 1; justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;">
               <i class="fa-solid fa-download"></i> MP4
             </a>
@@ -744,9 +744,43 @@ document.addEventListener("DOMContentLoaded", () => {
                 <i class="fa-solid fa-file-lines"></i> SRT
               </a>
             ` : ""}
+            <button class="btn-secondary btn-delete-archive" data-filename="${safeFilename}" style="justify-content: center; font-size: 0.8rem; padding: 0.5rem 0.75rem; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.4); cursor: pointer;" title="Delete this short">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
           </div>
         `;
         libraryGrid.appendChild(card);
+      });
+
+      libraryGrid.querySelectorAll(".btn-delete-archive").forEach(btn => {
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const fname = btn.dataset.filename;
+          if (!fname) return;
+          if (!confirm(`Are you sure you want to delete "${fname}"? This will permanently remove the short.`)) {
+            return;
+          }
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+          try {
+            const delRes = await fetch(`/api/rendered-shorts/${encodeURIComponent(fname)}`, {
+              method: "DELETE"
+            });
+            const delData = await delRes.json();
+            if (delData.success) {
+              await loadRenderedLibrary();
+            } else {
+              alert("Failed to delete clip: " + (delData.error || "Unknown error"));
+              btn.disabled = false;
+              btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+            }
+          } catch (err) {
+            alert("Delete request error: " + err.message);
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+          }
+        });
       });
     } catch (e) {
       console.warn("Could not load library:", e);

@@ -234,6 +234,35 @@ def get_rendered_shorts():
     return jsonify({"shorts": shorts})
 
 
+@app.route("/api/rendered-shorts/<path:filename>", methods=["DELETE"])
+def delete_rendered_short(filename: str):
+    """Deletes an exported short MP4 and its companion SRT subtitle from OUTPUT_DIR."""
+    safe_name = os.path.basename(filename)
+    if not safe_name.endswith(".mp4") or safe_name.startswith("."):
+        return jsonify({"success": False, "error": "Invalid filename. Only .mp4 exports can be deleted."}), 400
+
+    target_path = os.path.abspath(os.path.join(OUTPUT_DIR, safe_name))
+    output_dir_abs = os.path.abspath(OUTPUT_DIR)
+    if not target_path.startswith(output_dir_abs):
+        return jsonify({"success": False, "error": "Access denied"}), 403
+
+    if not os.path.exists(target_path):
+        return jsonify({"success": False, "error": f"File '{safe_name}' not found."}), 404
+
+    try:
+        os.remove(target_path)
+        srt_file = os.path.splitext(safe_name)[0] + ".srt"
+        srt_path = os.path.join(OUTPUT_DIR, srt_file)
+        if os.path.exists(srt_path):
+            try:
+                os.remove(srt_path)
+            except Exception:
+                pass
+        return jsonify({"success": True, "message": f"Successfully deleted {safe_name}"})
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Failed to delete file: {str(e)}"}), 500
+
+
 @app.route("/api/analyze-url", methods=["POST"])
 def analyze_url():
     data = request.json or {}
@@ -420,7 +449,7 @@ def render_short():
         return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: blur_bg, center_crop"}), 400
 
     style_preset = data.get("style_preset", "beast_yellow")
-    allowed_presets = ("beast_yellow", "cyber_glow", "clean_glass", "neon_magenta", "fire_gradient")
+    allowed_presets = ("beast_yellow", "neon_cyan", "cyber_glow", "minimal_dark", "clean_glass", "neon_magenta", "fire_gradient")
     if style_preset not in allowed_presets:
         return jsonify({"success": False, "error": f"Invalid style_preset '{style_preset}'"}), 400
 

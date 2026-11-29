@@ -96,25 +96,36 @@ EMOJI_PATTERN = re.compile(
     r'([\U00010000-\U0010ffff]|[\u2600-\u27bf]|[\u2300-\u23ff]|[\u2b50-\u2b55]|[\u200d]|[\ufe0e\ufe0f])+'
 )
 
+_CACHED_EMOJI_FONT: Optional[Dict[str, Any]] = None
+_EMOJI_FONT_CHECKED: bool = False
+
 
 def get_emoji_font() -> Optional[Dict[str, Any]]:
-    """Loads bundled NotoColorEmoji (strike size 109) or Apple Color Emoji."""
-    bundled_emoji = os.path.join(FONTS_DIR, "NotoColorEmoji.ttf")
-    if os.path.exists(bundled_emoji):
-        try:
-            # Noto Color Emoji has a fixed bitmap strike size of 109px
-            font = ImageFont.truetype(bundled_emoji, 109)
-            return {"type": "noto", "font": font, "base_size": 109}
-        except Exception:
-            pass
+    """Loads a verified working color emoji font (Apple Color Emoji or Noto Color Emoji)."""
+    global _CACHED_EMOJI_FONT, _EMOJI_FONT_CHECKED
+    if _EMOJI_FONT_CHECKED:
+        return _CACHED_EMOJI_FONT
+    _EMOJI_FONT_CHECKED = True
 
-    apple_emoji = "/System/Library/Fonts/Apple Color Emoji.ttc"
-    if os.path.exists(apple_emoji):
-        try:
-            font = ImageFont.truetype(apple_emoji, 96)
-            return {"type": "apple", "font": font, "base_size": 96}
-        except Exception:
-            pass
+    candidates = [
+        ("/System/Library/Fonts/Apple Color Emoji.ttc", 96),
+        ("/System/Library/Fonts/Supplemental/Apple Color Emoji.ttc", 96),
+        (os.path.join(FONTS_DIR, "NotoColorEmoji.ttf"), 109),
+        ("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", 109),
+        ("/usr/share/fonts/truetype/noto-color-emoji/NotoColorEmoji.ttf", 109),
+    ]
+    for path, sz in candidates:
+        if os.path.exists(path):
+            try:
+                f = ImageFont.truetype(path, sz)
+                t_img = Image.new("RGBA", (sz * 2, sz * 2), (0, 0, 0, 0))
+                t_draw = ImageDraw.Draw(t_img)
+                t_draw.text((10, 10), "🔥", font=f, embedded_color=True)
+                if t_img.getbbox():
+                    _CACHED_EMOJI_FONT = {"path": path, "font": f, "base_size": sz}
+                    return _CACHED_EMOJI_FONT
+            except Exception:
+                continue
 
     return None
 
@@ -175,7 +186,7 @@ def draw_text_with_emojis(
                 base_sz = emoji_info["base_size"]
                 e_img = Image.new("RGBA", (base_sz * 2, base_sz * 2), (0, 0, 0, 0))
                 e_draw = ImageDraw.Draw(e_img)
-                e_draw.text((base_sz // 4, base_sz // 4), token, font=emoji_info["font"], fill=(255, 255, 255, 255))
+                e_draw.text((base_sz // 4, base_sz // 4), token, font=emoji_info["font"], fill=(255, 255, 255, 255), embedded_color=True)
                 bbox = e_img.getbbox()
                 if bbox:
                     cropped = e_img.crop(bbox)
@@ -184,6 +195,9 @@ def draw_text_with_emojis(
                 cur_x += font_size + 6
             except Exception:
                 cur_x += font_size + 6
+        elif is_emoji and not emoji_info:
+            # Advance space for emoji without rendering ugly fallback box / tofu
+            cur_x += font_size + 6
         else:
             if stroke_width > 0 and stroke_color:
                 draw.text(
@@ -209,6 +223,17 @@ STYLE_PRESETS = {
         "top_banner_bg": "#111111",
         "top_banner_border": "#FFD700"
     },
+    "neon_cyan": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#00F0FF",
+        "stroke_color": "#000000",
+        "stroke_width": 4,
+        "box_bg": (10, 15, 30, 216),
+        "badge_bg": "#00F0FF",
+        "badge_text": "#050B14",
+        "top_banner_bg": "#080E1A",
+        "top_banner_border": "#00F0FF"
+    },
     "cyber_glow": {
         "text_color": "#FFFFFF",
         "highlight_color": "#00F0FF",
@@ -219,6 +244,17 @@ STYLE_PRESETS = {
         "badge_text": "#050B14",
         "top_banner_bg": "#080E1A",
         "top_banner_border": "#00F0FF"
+    },
+    "minimal_dark": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF3366",
+        "stroke_color": "#111111",
+        "stroke_width": 3,
+        "box_bg": (255, 255, 255, 40),
+        "badge_bg": "#FF3366",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": (20, 20, 20, 216),
+        "top_banner_border": "#FFFFFF"
     },
     "clean_glass": {
         "text_color": "#FFFFFF",
@@ -554,7 +590,7 @@ class VideoRenderer:
         draw.rounded_rectangle(
             (box_x, box_y, box_x + box_w, box_y + box_h),
             radius=24,
-            fill="#090B0F",
+            fill=preset.get("top_banner_bg", "#090B0F"),
             outline=preset["top_banner_border"],
             width=3
         )

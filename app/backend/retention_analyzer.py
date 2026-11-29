@@ -315,9 +315,8 @@ class RetentionAnalyzer:
                 transcript_segments, 0.0, video_duration, max_duration=max_duration, video_duration=video_duration
             )
             clip_subs = optimize_subtitle_segments_for_shorts(rebased, caption_mode=caption_mode, lang=lang)
-            hook_data = generate_onscreen_hook_text(video_title, lang=lang)
-
             full_text = " ".join([s.get("text", "") for s in transcript_segments])
+            hook_data = generate_onscreen_hook_text(video_title, text_content=full_text, lang=lang, clip_index=0)
             kw_hits = count_keyword_hits(full_text, lang=lang)
             has_q = "?" in full_text
             has_num = bool(re.search(r"\d+", full_text))
@@ -470,7 +469,8 @@ class RetentionAnalyzer:
                 transcript_segments, item["start"], item["end"], max_duration=max_duration, video_duration=video_duration
             )
             optimized_subs = optimize_subtitle_segments_for_shorts(raw_subs, caption_mode=caption_mode, lang=lang)
-            hook_data = generate_onscreen_hook_text(video_title, lang=lang)
+            clip_text = " ".join([s.get("text", "") for s in raw_subs])
+            hook_data = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
 
             actual_dur = round(c_end - c_start, 2)
             clips.append({
@@ -638,11 +638,24 @@ Rules:
                 continue
 
             optimized_subs = optimize_subtitle_segments_for_shorts(raw_subs, caption_mode=caption_mode, lang=lang)
-            hook_fallback = generate_onscreen_hook_text(video_title, lang=lang)
+            clip_text = " ".join([s.get("text", "") for s in raw_subs])
+            hook_fallback = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
+
+            top_banner = item.get("top_banner_text") or ""
+            if not top_banner or "వైరల్ ఇన్‌సైట్" in top_banner or "వైరల్ ఇన్సైట్" in top_banner or "VIRAL INSIGHT" in top_banner:
+                top_banner = hook_fallback["top_hook"]
+
+            badge_text = item.get("badge_text") or ""
+            if not badge_text:
+                badge_text = hook_fallback["badge_text"]
+
+            callout_text = item.get("callout_text") or ""
+            if not callout_text:
+                callout_text = hook_fallback["callout_text"]
 
             formatted_clips.append({
                 "id": f"clip_{idx + 1:02d}",
-                "title": item.get("title") or f"Clip #{idx + 1}: {hook_fallback['top_hook']}",
+                "title": item.get("title") or f"Clip #{idx + 1}: {top_banner}",
                 "start": snapped_s,
                 "end": snapped_e,
                 "duration": clip_dur,
@@ -652,9 +665,9 @@ Rules:
                 "hook_strength": int(item["hook_strength"]) if item.get("hook_strength") is not None else None,
                 "hook_reason": item.get("hook_reason") or "Strong hook opening with immediate revelation.",
                 "value_takeaway": item.get("value_takeaway") or "High-density informative portion.",
-                "top_banner_text": item.get("top_banner_text") or hook_fallback["top_hook"],
-                "badge_text": item.get("badge_text") or hook_fallback["badge_text"],
-                "callout_text": item.get("callout_text") or hook_fallback["callout_text"],
+                "top_banner_text": top_banner,
+                "badge_text": badge_text,
+                "callout_text": callout_text,
                 "subtitles": optimized_subs,
                 "source": "gemini"
             })

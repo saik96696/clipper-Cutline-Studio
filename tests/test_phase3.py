@@ -195,3 +195,74 @@ def test_r5_input_validation_routes(client, sample_video):
     assert res.status_code == 400
     assert res.get_json()["success"] is False
     assert "exceeds video duration" in res.get_json()["error"]
+
+
+def test_style_presets_support_neon_cyan_and_minimal_dark(client, sample_video):
+    """Verifies that neon_cyan and minimal_dark style presets are accepted without error."""
+    for preset in ["neon_cyan", "minimal_dark"]:
+        res = client.post("/api/render-short", json={
+            "filename": os.path.basename(sample_video),
+            "start_time": 0.0,
+            "end_time": 10.0,
+            "style_preset": preset
+        })
+        assert res.status_code == 200
+        assert res.get_json()["success"] is True
+
+
+def test_dynamic_hook_text_and_no_static_viral_insight():
+    """Verifies that generate_onscreen_hook_text produces distinct, topic-tailored Telugu hooks and never returns static 'వైరల్ ఇన్‌సైట్'."""
+    from app.backend.tanglish_engine import generate_onscreen_hook_text
+
+    hooks = []
+    for idx in range(5):
+        h = generate_onscreen_hook_text(
+            title="గుండె జబ్బులు జాగ్రత్తలు",
+            text_content="డాక్టర్ చెప్పిన ఈ ముఖ్యమైన విషయాలు తెలుసుకోండి",
+            lang="te",
+            clip_index=idx
+        )
+        assert "వైరల్ ఇన్‌సైట్" not in h["top_hook"]
+        assert "వైరల్ ఇన్సైట్" not in h["top_hook"]
+        hooks.append(h["top_hook"])
+
+    # Ensure variation across clips
+    assert len(set(hooks)) > 1
+
+
+def test_delete_rendered_short_endpoint(client, tmp_path):
+    """Tests DELETE /api/rendered-shorts/<filename> including companion SRT removal and security boundaries."""
+    from app.backend import app as app_module
+
+    # Create dummy short and companion srt in OUTPUT_DIR
+    dummy_name = "test_export_delete_me.mp4"
+    dummy_srt = "test_export_delete_me.srt"
+    dummy_path = os.path.join(app_module.OUTPUT_DIR, dummy_name)
+    dummy_srt_path = os.path.join(app_module.OUTPUT_DIR, dummy_srt)
+
+    with open(dummy_path, "wb") as f:
+        f.write(b"fake_mp4_bytes")
+    with open(dummy_srt_path, "w", encoding="utf-8") as f:
+        f.write("1\n00:00:00,000 --> 00:00:02,000\nHello")
+
+    assert os.path.exists(dummy_path)
+    assert os.path.exists(dummy_srt_path)
+
+    # 1. Successful deletion
+    del_res = client.delete(f"/api/rendered-shorts/{dummy_name}")
+    assert del_res.status_code == 200
+    assert del_res.get_json()["success"] is True
+    assert not os.path.exists(dummy_path)
+    assert not os.path.exists(dummy_srt_path)
+
+    # 2. 404 on already deleted
+    del_res2 = client.delete(f"/api/rendered-shorts/{dummy_name}")
+    assert del_res2.status_code == 404
+
+    # 3. 400 on non-mp4
+    bad_res = client.delete("/api/rendered-shorts/secret.txt")
+    assert bad_res.status_code == 400
+
+    # 4. Path traversal blocked (basename ensures safety)
+    trav_res = client.delete("/api/rendered-shorts/..%2F..%2Fetc%2Fpasswd.mp4")
+    assert trav_res.status_code == 404
