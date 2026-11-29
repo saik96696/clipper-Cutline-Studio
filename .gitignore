@@ -43,4 +43,6 @@ app/uploads/cookies*.txt
 .env
 *.env
 tests/fixtures/*.mp4
+.DS_Store
+*.DS_Store
 

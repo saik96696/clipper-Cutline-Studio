@@ -266,3 +266,33 @@ def test_delete_rendered_short_endpoint(client, tmp_path):
     # 4. Path traversal blocked (basename ensures safety)
     trav_res = client.delete("/api/rendered-shorts/..%2F..%2Fetc%2Fpasswd.mp4")
     assert trav_res.status_code == 404
+
+
+def test_detect_speaker_center_x_and_center_crop(sample_video, tmp_path):
+    """Verifies that detect_speaker_center_x runs cleanly and returns a valid normalized center coordinate."""
+    renderer = VideoRenderer(output_dir=str(tmp_path))
+    # Test valid video
+    cx = renderer.detect_speaker_center_x(sample_video, 0.0, 5.0)
+    assert isinstance(cx, float)
+    assert 0.0 <= cx <= 1.0
+
+    # Test missing video fallback
+    cx_missing = renderer.detect_speaker_center_x("non_existent_file.mp4", 0.0, 5.0)
+    assert cx_missing == 0.5
+
+    # Test center_crop rendering with auto speaker centering
+    res = renderer.render_short_video(
+        input_video_path=sample_video,
+        start_time=0.0,
+        end_time=5.0,
+        top_hook_banner="🔥 SPEAKER CENTER TEST",
+        badge_text="💡 PRO TIP",
+        subtitles=[{"start": 0.0, "end": 4.0, "text": "Testing speaker-centric 9:16 crop."}],
+        layout_mode="center_crop",
+        output_filename="speaker_center_test.mp4"
+    )
+    assert res["success"] is True
+    assert os.path.exists(res["video_path"])
+    info = renderer.get_video_info(res["video_path"])
+    assert info["width"] == 1080
+    assert info["height"] == 1920

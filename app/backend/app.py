@@ -533,6 +533,7 @@ def render_short():
                     TASKS[task_id]["message"] = msg
 
             out_filename = f"short_{task_id[:8]}.mp4"
+            crop_focus = data.get("crop_focus")
             render_res = renderer.render_short_video(
                 input_video_path=resolved_video_path,
                 start_time=start_time,
@@ -543,7 +544,8 @@ def render_short():
                 layout_mode=layout_mode,
                 style_preset=style_preset,
                 output_filename=out_filename,
-                progress_callback=update_progress
+                progress_callback=update_progress,
+                crop_focus=crop_focus
             )
 
             with tasks_lock:

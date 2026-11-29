@@ -356,6 +356,98 @@ class VideoRenderer:
             "is_vertical": height > width
         }
 
+    def detect_speaker_center_x(
+        self,
+        video_path: str,
+        start_time: float,
+        end_time: float,
+        model_path: str = "app/models/face_detection_yunet.onnx"
+    ) -> float:
+        """
+        Detects horizontal center (normalized 0.0 to 1.0) of the speaking person
+        within the given time window using deep-learning face detection and mouth-motion arbitration.
+        Gracefully defaults to 0.5 (geometric center) if no face is found or on error.
+        """
+        try:
+            import cv2
+            import numpy as np
+
+            if not os.path.exists(video_path):
+                return 0.5
+
+            cap = cv2.VideoCapture(video_path)
+            if not cap.isOpened():
+                return 0.5
+
+            detector = None
+            if os.path.exists(model_path):
+                try:
+                    detector = cv2.FaceDetectorYN.create(model_path, '', (320, 180), score_threshold=0.45)
+                except Exception:
+                    detector = None
+
+            if detector is None:
+                cap.release()
+                return 0.5
+
+            num_samples = 7
+            dur = max(1.0, end_time - start_time)
+            face_centers = []
+
+            for i in range(num_samples):
+                t = start_time + dur * (i + 0.5) / num_samples
+                cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    continue
+
+                small = cv2.resize(frame, (320, 180))
+                detector.setInputSize((320, 180))
+                _, faces = detector.detect(small)
+
+                if faces is not None and len(faces) > 0:
+                    if len(faces) == 1:
+                        f = faces[0]
+                        norm_x = (f[0] + f[2] / 2.0) / 320.0
+                        face_centers.append(norm_x)
+                    else:
+                        # Multiple faces: check mouth activity with a second delta frame at t + 0.12s
+                        cap.set(cv2.CAP_PROP_POS_MSEC, (t + 0.12) * 1000.0)
+                        ret2, frame2 = cap.read()
+                        best_face = faces[0]
+                        max_score = -1.0
+
+                        if ret2 and frame2 is not None:
+                            small2 = cv2.resize(frame2, (320, 180))
+                            gray1 = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                            gray2 = cv2.cvtColor(small2, cv2.COLOR_BGR2GRAY)
+                            diff = cv2.absdiff(gray1, gray2)
+
+                            for f in faces:
+                                fx, fy, fw, fh = int(f[0]), int(f[1]), int(f[2]), int(f[3])
+                                my1 = min(179, max(0, fy + int(fh * 0.6)))
+                                my2 = min(180, max(my1 + 1, fy + fh))
+                                mx1 = min(319, max(0, fx))
+                                mx2 = min(320, max(mx1 + 1, fx + fw))
+                                mouth_diff = float(np.mean(diff[my1:my2, mx1:mx2]))
+                                score = mouth_diff * 2.0 + (fw * fh) / 1000.0
+                                if score > max_score:
+                                    max_score = score
+                                    best_face = f
+                        else:
+                            best_face = max(faces, key=lambda f: f[2] * f[3])
+
+                        norm_x = (best_face[0] + best_face[2] / 2.0) / 320.0
+                        face_centers.append(norm_x)
+
+            cap.release()
+            if not face_centers:
+                return 0.5
+
+            return float(np.median(face_centers))
+        except Exception:
+            return 0.5
+
     def render_short_video(
         self,
         input_video_path: str,
@@ -367,7 +459,8 @@ class VideoRenderer:
         layout_mode: str = "blur_bg",
         style_preset: str = "beast_yellow",
         output_filename: Optional[str] = None,
-        progress_callback: Optional[Callable[[int, str], None]] = None
+        progress_callback: Optional[Callable[[int, str], None]] = None,
+        crop_focus: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         R1: Single-pass FFmpeg rendering with cheap downscaled background blur
@@ -430,8 +523,24 @@ class VideoRenderer:
                     "[bg_blurred][fg_scaled]overlay=(W-w)/2:(H-h)/2[base_layer]"
                 )
             elif layout_mode == "center_crop" and not v_info["is_vertical"]:
+                # Speaker-centric 9:16 crop: auto-detect speaking person horizontal center
+                speaker_x = 0.5
+                if crop_focus == "left":
+                    speaker_x = 0.30
+                elif crop_focus == "right":
+                    speaker_x = 0.70
+                elif crop_focus == "center":
+                    speaker_x = 0.50
+                elif isinstance(crop_focus, (int, float)):
+                    speaker_x = float(crop_focus)
+                else:
+                    if progress_callback:
+                        progress_callback(12, "Centering speaking person in 9:16 frame...")
+                    speaker_x = self.detect_speaker_center_x(input_video_path, start_time, end_time)
+
+                crop_x_expr = f"min(max(0\\,in_w*{speaker_x:.4f}-540)\\,in_w-1080)"
                 base_filter = (
-                    "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base_layer]"
+                    f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:{crop_x_expr}:0[base_layer]"
                 )
             else:
                 base_filter = (
