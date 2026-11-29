@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cutline - Studio Auto-Clipping & Subtitle Workspace</title>
+  
+  <!-- Cutline Design System Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700;800&family=Noto+Sans+Telugu:wght@400;600;700&family=Radio+Canada+Big:wght@400;500;600;700&family=Source+Code+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+<body>
+
+  <!-- Top Navigation (64px Studio Shell Header) -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">
+          <i class="fa-solid fa-scissors"></i>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Cutline</div>
+          <div class="brand-tagline">Studio Auto-Clipper</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="aiStatusBadge" class="status-badge status-active">
+          <span class="status-dot"></span>
+          <span id="aiStatusText">Studio Engine Active</span>
+        </div>
+        <button class="btn-secondary btn-sm" id="btnSettings" title="API Settings">
+          <i class="fa-solid fa-sliders"></i>
+          <span>Settings</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="container">
+    
+    <!-- Hero / Workspace Introduction -->
+    <section class="hero-section">
+      <div class="hero-pill">
+        <i class="fa-solid fa-bolt"></i> Complete-Black 9:16 Shorts Studio
+      </div>
+      <h1 class="hero-title">Turn long videos into <span>high-retention clips</span></h1>
+      <p class="hero-description">
+        Detect high-impact 30–40s story arcs from long-form YouTube videos, format into vertical 9:16 with burned-in hook banners, and synchronize native Telugu & Tanglish subtitles.
+      </p>
+    </section>
+
+    <!-- Step 1: Input & Video Intake Canvas (Max 960px) -->
+    <section class="card intake-card" id="inputCard">
+      <div class="input-tabs">
+        <button class="tab-btn active" data-tab="youtube"><i class="fa-brands fa-youtube"></i> YouTube URL</button>
+        <button class="tab-btn" data-tab="upload"><i class="fa-solid fa-arrow-up-from-bracket"></i> Upload Video</button>
+        <button class="tab-btn" data-tab="demo"><i class="fa-solid fa-sparkles"></i> Instant Demo</button>
+      </div>
+
+      <!-- Tab 1: YouTube URL Input -->
+      <div id="tabYoutube" class="tab-content">
+        <div class="url-input-group">
+          <div class="url-input-wrapper">
+            <i class="fa-brands fa-youtube url-icon"></i>
+            <input type="text" id="youtubeUrlInput" class="url-input" placeholder="Paste YouTube Video URL (e.g., https://www.youtube.com/watch?v=BQO7qvAxLxg)" value="https://www.youtube.com/watch?v=BQO7qvAxLxg">
+          </div>
+          <button class="btn-primary" id="btnAnalyzeUrl">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Generate 9:16 clips
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Upload Video -->
+      <div id="tabUpload" class="tab-content" style="display: none;">
+        <div class="url-input-group">
+          <div class="url-input-wrapper">
+            <i class="fa-solid fa-file-video url-icon"></i>
+            <input type="file" id="videoFileInput" accept="video/mp4,video/quicktime,video/webm" class="url-input file-input-field">
+          </div>
+          <button class="btn-primary" id="btnUploadVideo">
+            <i class="fa-solid fa-arrow-up-from-bracket"></i> Upload & analyze
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 3: Instant Demo -->
+      <div id="tabDemo" class="tab-content" style="display: none;">
+        <p class="demo-description">
+          Test the automated clipping pipeline with local video footage to preview 30–40s viral framing, font rendering, and Tanglish subtitle bursts.
+        </p>
+        <button class="btn-primary" id="btnRunDemo">
+          <i class="fa-solid fa-play"></i> Load sample video
+        </button>
+      </div>
+
+      <!-- Quick Controls Shelf -->
+      <div class="quick-settings">
+        <div class="setting-item">
+          <label class="setting-label" for="durationSelect">
+            <i class="fa-solid fa-stopwatch"></i> Target clip duration:
+          </label>
+          <select id="durationSelect" class="select-custom">
+            <option value="35" selected>Strictly 30–38s (Ideal sweet spot)</option>
+            <option value="40">Strictly 30–40s (Full story arc)</option>
+            <option value="30">Strictly &lt; 30s (Ultra punchy)</option>
+          </select>
+        </div>
+
+        <div class="setting-item">
+          <label class="setting-label" for="layoutSelect">
+            <i class="fa-solid fa-crop"></i> Vertical format:
+          </label>
+          <select id="layoutSelect" class="select-custom">
+            <option value="blur_bg" selected>Blurred background fill (1080×1920)</option>
+            <option value="center_crop">Direct 9:16 center crop</option>
+          </select>
+        </div>
+
+        <div class="setting-item">
+          <span class="setting-label"><i class="fa-solid fa-language"></i> Caption language:</span>
+          <span class="lang-tag">Telugu / Tanglish Bilingual</span>
+        </div>
+      </div>
+
+      <!-- Sample Clip Link -->
+      <div class="sample-bar">
+        <span class="sample-bar-label"><i class="fa-solid fa-lightbulb"></i> Recommended test:</span>
+        <button type="button" class="sample-chip" id="sampleChipLocal">
+          <i class="fa-solid fa-film"></i> Dr. Naresh Babu — Spine Surgeon Interview
+        </button>
+      </div>
+    </section>
+
+    <!-- Step 2: Discovered Clips Review Grid (Max 1280px) -->
+    <section class="card" id="clipsSection" style="display: none;">
+      <div class="clips-header">
+        <div class="clips-title">
+          <i class="fa-solid fa-fire" style="color: var(--primary);"></i>
+          <span>Discovered high-retention clips</span>
+          <span class="badge-counter" id="clipsCounter">0 Clips</span>
+        </div>
+        <div class="clips-subtitle">
+          Ranked by viral hook strength, tension, and standalone emotional payoff (30–40s)
+        </div>
+      </div>
+
+      <!-- Current Video Header Banner -->
+      <div id="currentVideoBanner" class="current-video-banner" style="display: none;">
+        <img id="currentVideoThumb" src="" alt="Thumbnail" class="current-video-thumb">
+        <div class="current-video-details">
+          <div class="current-video-badge"><i class="fa-solid fa-circle-check"></i> Active source video</div>
+          <h3 id="currentVideoTitle" class="current-video-title">Video Title</h3>
+          <p id="currentVideoMeta" class="current-video-meta">Duration: -- | Channel: --</p>
+        </div>
+      </div>
+
+      <div class="clips-grid" id="clipsGrid">
+        <!-- Dynamic clip cards inserted via JS -->
+      </div>
+    </section>
+
+    <!-- Step 3: Studio Editor & 9:16 Video Stage Workspace -->
+    <section class="card studio-card" id="studioSection" style="display: none;">
+      <div class="studio-header-bar">
+        <button class="btn-secondary btn-sm" id="btnBackToClips">
+          <i class="fa-solid fa-arrow-up"></i> Back to clips
+        </button>
+        <div class="studio-clip-badge" id="studioClipBadge">
+          <i class="fa-solid fa-pen-to-square"></i> Currently editing: <strong id="currentEditingClipTitle">Clip 1</strong>
+        </div>
+      </div>
+
+      <div class="studio-grid">
+        
+        <!-- Left: 9:16 Video Stage Frame -->
+        <div class="phone-mockup-wrapper">
+          <div class="phone-frame">
+            <div class="phone-notch"></div>
+            
+            <video id="previewVideo" class="phone-video" playsinline controls loop muted></video>
+            <iframe id="youtubePreviewFrame" class="phone-video" style="display: none; border: none; width: 100%; height: 100%;" allow="autoplay; encrypted-media"></iframe>
+
+            <!-- Live Overlays inside 9:16 stage -->
+            <div class="phone-overlay-container">
+              <!-- Top Hook Banner Mock -->
+              <div class="mock-top-banner" id="mockTopBanner">
+                <div class="mock-badge" id="mockBadgeText">💡 PRO SECRET</div>
+                <div class="mock-banner-text" id="mockBannerTitle">🔥 MUST WATCH TILL END!</div>
+              </div>
+
+              <!-- Subtitle Mock Card -->
+              <div class="mock-subtitles-card" id="mockSubCard">
+                <div class="mock-sub-text" id="mockSubText">
+                  <span class="word-highlight">Vanakkam</span> nanbargalae! Indha video-la...
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="stage-footer-label">
+            <i class="fa-solid fa-mobile-screen"></i> 9:16 Vertical Shorts Stage (1080×1920)
+          </div>
+        </div>
+
+        <!-- Right: Studio Controls & Transcript Rail -->
+        <div class="editor-controls">
+          
+          <!-- Top Hook Banner Customizer -->
+          <div class="subtitles-editor-card">
+            <div class="section-title">
+              <i class="fa-solid fa-heading" style="color: var(--primary);"></i>
+              <span>On-screen hook banner</span>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="inputHookTitle">Top hook headline text:</label>
+              <input type="text" id="inputHookTitle" class="form-input" value="🔥 99% PEOPLE DON'T KNOW THIS!">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="inputBadgeText">Badge pill text:</label>
+              <input type="text" id="inputBadgeText" class="form-input" value="💡 PRO SECRET">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Visual preset:</label>
+              <div class="presets-grid">
+                <div class="preset-card active" data-preset="beast_yellow">
+                  <div class="preset-name">Beast Yellow</div>
+                  <div class="preset-sample preset-yellow">🔥 High Viral</div>
+                </div>
+                <div class="preset-card" data-preset="neon_cyan">
+                  <div class="preset-name">Neon Cyan</div>
+                  <div class="preset-sample preset-cyan">⚡ Cyber Glow</div>
+                </div>
+                <div class="preset-card" data-preset="minimal_dark">
+                  <div class="preset-name">Minimal Dark</div>
+                  <div class="preset-sample preset-white">🎯 Clean Glass</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtitles Rail Studio -->
+          <div class="subtitles-editor-card">
+            <div class="subtitles-table-header">
+              <div class="section-title" style="margin-bottom: 0;">
+                <i class="fa-solid fa-closed-captioning" style="color: var(--tertiary);"></i>
+                <span>Subtitles</span>
+              </div>
+              <button class="btn-secondary btn-sm" id="btnReconvertTanglish">
+                <i class="fa-solid fa-rotate"></i> Re-Tanglish
+              </button>
+            </div>
+
+            <p class="section-instruction">
+              Editable timestamped captions. Burst-chunked into 3–5 words with automatic non-overlapping transitions.
+            </p>
+
+            <div class="sub-list" id="subtitlesList">
+              <!-- Subtitle items inserted dynamically -->
+            </div>
+          </div>
+
+          <!-- Clip Timing Adjustment -->
+          <div class="subtitles-editor-card">
+            <div class="section-title">
+              <i class="fa-solid fa-clock" style="color: var(--primary);"></i>
+              <span>Clip bounds (30–40s)</span>
+            </div>
+            <div class="timing-grid">
+              <div>
+                <label class="form-label" for="inputStartTime">Start time (s):</label>
+                <input type="number" step="0.5" id="inputStartTime" class="form-input mono-val" value="0.0">
+              </div>
+              <div>
+                <label class="form-label" for="inputEndTime">End time (s):</label>
+                <input type="number" step="0.5" id="inputEndTime" class="form-input mono-val" value="33.6">
+              </div>
+              <div>
+                <label class="form-label">Duration:</label>
+                <div id="durationDisplay" class="duration-display-pill mono-val">
+                  33.6s
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Primary Export Action -->
+          <button class="btn-primary btn-cta" id="btnRenderShort">
+            <i class="fa-solid fa-film"></i> Export 1080p MP4 with burned subtitles
+          </button>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- Step 4: Export Ready Card -->
+    <section class="card result-card" id="resultCard" style="display: none;">
+      <div class="clips-header">
+        <div class="clips-title">
+          <i class="fa-solid fa-circle-check" style="color: var(--tertiary);"></i>
+          <span>Your 9:16 clip is ready</span>
+        </div>
+      </div>
+
+      <div class="result-layout">
+        <div class="result-video-stage">
+          <video id="finalRenderedVideo" controls class="result-video-player"></video>
+        </div>
+
+        <div class="result-meta-column">
+          <h3 id="resShortTitle" class="result-clip-title">Short Video</h3>
+          <p id="resShortMeta" class="result-clip-meta mono-val">
+            Duration: 33.6s | 1080×1920 (9:16 Vertical) | Burned subtitles
+          </p>
+
+          <div class="result-actions">
+            <a id="btnDownloadMp4" href="#" download class="btn-primary" style="text-decoration: none;">
+              <i class="fa-solid fa-download"></i> Export 1080p MP4
+            </a>
+            <a id="btnDownloadSrt" href="#" download class="btn-secondary" style="text-decoration: none;">
+              <i class="fa-solid fa-file-lines"></i> Download .SRT
+            </a>
+            <button id="btnCreateAnother" class="btn-secondary">
+              <i class="fa-solid fa-arrow-rotate-left"></i> Edit another clip
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Previously Exported Shorts Archive (Past Sessions) -->
+    <section class="card archive-card" id="librarySection">
+      <div class="clips-header" style="cursor: pointer;" id="libraryToggleHeader">
+        <div class="clips-title">
+          <i class="fa-solid fa-box-archive" style="color: var(--primary);"></i>
+          <span>Previously exported clips archive</span>
+          <span class="badge-counter" id="libraryCounter">0 Saved</span>
+        </div>
+        <div class="header-actions">
+          <button class="btn-secondary btn-sm" id="btnToggleLibrary">
+            <i class="fa-solid fa-chevron-down" id="libraryChevron"></i> <span id="libraryToggleText">Show archive</span>
+          </button>
+          <button class="btn-secondary btn-sm" id="btnRefreshLibrary">
+            <i class="fa-solid fa-arrows-rotate"></i> Refresh
+          </button>
+        </div>
+      </div>
+      <div class="archive-description">
+        Completed 1080p vertical MP4 files stored on disk from previous export jobs.
+      </div>
+      <div class="clips-grid" id="libraryGrid" style="display: none;">
+        <!-- Rendered short cards loaded via JS -->
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Progress Modal Dialog -->
+  <div class="modal-backdrop" id="progressModal">
+    <div class="modal-box progress-box">
+      <div class="spinner-wrapper">
+        <i class="fa-solid fa-circle-notch fa-spin progress-spinner"></i>
+      </div>
+      <h3 class="progress-title" id="progressTitle">Rendering short video</h3>
+      <p id="progressMessage" class="progress-text">Processing 9:16 vertical video & subtitles...</p>
+      
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progressBarFill"></div>
+      </div>
+      <div id="progressPercent" class="progress-percent mono-val">10%</div>
+    </div>
+  </div>
+
+  <!-- Settings Modal Dialog -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal-box settings-box">
+      <div class="settings-header">
+        <h3 class="settings-title">
+          <i class="fa-solid fa-sliders" style="color: var(--primary);"></i> AI Engine settings
+        </h3>
+        <button id="btnCloseSettings" class="btn-close-icon" title="Close">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <p class="settings-description">
+        Cutline uses an automated local heuristic & Telugu/Tanglish phonetic engine.
+        Optionally add a <strong>Google Gemini API Key</strong> for multimodal hook reasoning and advanced narrative curation.
+      </p>
+
+      <div class="form-group">
+        <label class="form-label" for="inputGeminiApiKey">Google Gemini API key:</label>
+        <input type="password" id="inputGeminiApiKey" class="form-input" placeholder="AIzaSy...">
+      </div>
+
+      <!-- YouTube Authentication (Cookies) -->
+      <div class="form-group" style="margin-top: 20px; border-top: 1px solid var(--outline-variant); padding-top: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <label class="form-label" style="margin-bottom: 0;">
+            <i class="fa-brands fa-youtube" style="color: #ef4444;"></i> YouTube Cookies (cookies.txt)
+          </label>
+          <span id="cookieStatusBadge" class="status-badge" style="font-size: 0.75rem; padding: 2px 8px;">
+            Checking...
+          </span>
+        </div>
+        <p class="settings-description" style="font-size: 0.8rem; margin-bottom: 10px;">
+          Bypass YouTube "Sign in to confirm you're not a bot" checks. Export cookies from your browser (e.g., using the <em>Get cookies.txt LOCALLY</em> extension) and upload or paste the file below.
+        </p>
+        <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+          <input type="file" id="cookiesFileInput" accept=".txt" class="form-input" style="padding: 6px; font-size: 0.8rem;">
+        </div>
+        <textarea id="cookiesTextInput" class="form-input mono-val" rows="3" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;...&#9;LOGIN_INFO&#9;..." style="font-size: 0.78rem;"></textarea>
+      </div>
+
+      <div class="settings-actions">
+        <button class="btn-secondary" id="btnCancelSettings">Cancel</button>
+        <button class="btn-primary" id="btnSaveSettings">Save settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cutline Studio Footer -->
+  <footer class="app-footer">
+    <p>Cutline &bull; Complete-black 9:16 video studio &bull; Powered by FFmpeg, Pillow, yt-dlp & Gemini AI</p>
+  </footer>
+
+  <script src="/js/app.js"></script>
+</body>
+</html>
