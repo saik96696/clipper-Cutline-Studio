@@ -35,6 +35,8 @@ app/uploads/*
 !app/uploads/.gitkeep
 app/outputs/*
 !app/outputs/.gitkeep
+app/samples/*
+!app/samples/.gitkeep
 cookies*.txt
 app/cookies*.txt
 app/uploads/cookies*.txt

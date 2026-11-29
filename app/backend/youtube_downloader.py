@@ -31,6 +31,23 @@ class YouTubeDownloader:
                 return os.path.abspath(c)
         return None
 
+    def _save_metadata_sidecar(self, video_id: str, title: str, channel: str, duration: float, thumbnail: str, description: str):
+        if not video_id:
+            return
+        meta_path = os.path.join(self.download_dir, f"transcript_{video_id}.meta.json")
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "id": video_id,
+                    "title": title,
+                    "channel": channel,
+                    "duration": duration,
+                    "thumbnail": thumbnail,
+                    "description": description[:500] if description else ""
+                }, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
     def extract_info(self, url: str) -> Dict[str, Any]:
         """
         Extract video information, duration, title, description, and available subtitles.
@@ -79,6 +96,8 @@ class YouTubeDownloader:
                     auto_subtitles = info.get('automatic_captions', {}) or {}
                     sub_langs = list(set(list(subtitles.keys()) + list(auto_subtitles.keys())))
 
+                    self._save_metadata_sidecar(vid_id, title, channel, duration, thumbnail, description)
+
                     return {
                         'success': True,
                         'id': vid_id,
@@ -125,13 +144,27 @@ class YouTubeDownloader:
         if video_id:
             cached_ts = os.path.join(self.download_dir, f"transcript_{video_id}.json")
             cached_vid = os.path.join(self.download_dir, f"{video_id}.mp4")
-            if os.path.exists(cached_ts) or os.path.exists(cached_vid):
+            meta_path = os.path.join(self.download_dir, f"transcript_{video_id}.meta.json")
+
+            if os.path.exists(cached_ts) or os.path.exists(cached_vid) or os.path.exists(meta_path):
                 duration = 60.0
                 title = f"YouTube Video ({video_id})"
                 channel = "YouTube Creator"
-                if video_id == "BQO7qvAxLxg":
-                    title = "Dr. Naresh Babu - Spine & Neuro Surgeon Interview | Raw Talks"
-                    channel = "Raw Talks with Vamshi Kurapati"
+                thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+                description = "Cached local transcript and media session"
+
+                # Read metadata from sidecar if available
+                if os.path.exists(meta_path):
+                    try:
+                        with open(meta_path, 'r', encoding='utf-8') as f:
+                            m_data = json.load(f)
+                            title = m_data.get("title", title)
+                            channel = m_data.get("channel", channel)
+                            duration = float(m_data.get("duration", duration))
+                            thumbnail = m_data.get("thumbnail", thumbnail)
+                            description = m_data.get("description", description)
+                    except Exception:
+                        pass
 
                 if os.path.exists(cached_vid):
                     try:
@@ -157,8 +190,8 @@ class YouTubeDownloader:
                     'id': video_id,
                     'title': title,
                     'duration': duration,
-                    'description': 'Cached local transcript and media session',
-                    'thumbnail': f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+                    'description': description,
+                    'thumbnail': thumbnail,
                     'channel': channel,
                     'url': url,
                     'sub_languages': ['te', 'en'],

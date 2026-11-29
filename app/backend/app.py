@@ -193,22 +193,23 @@ def save_settings():
 @app.route("/api/sample-videos", methods=["GET"])
 def get_sample_videos():
     samples = []
-    for f in os.listdir(WORKSPACE_DIR):
-        if f.endswith(".mp4"):
-            p = os.path.join(WORKSPACE_DIR, f)
-            try:
-                v_info = renderer.get_video_info(p)
-                samples.append({
-                    "id": f,
-                    "title": f.replace(".mp4", "").replace("_", " "),
-                    "filename": f,
-                    "duration": round(v_info["duration"], 2),
-                    "width": v_info["width"],
-                    "height": v_info["height"],
-                    "type": "local"
-                })
-            except Exception:
-                continue
+    if os.path.isdir(SAMPLES_DIR):
+        for f in os.listdir(SAMPLES_DIR):
+            if f.endswith(".mp4") and not f.startswith("."):
+                p = os.path.join(SAMPLES_DIR, f)
+                try:
+                    v_info = renderer.get_video_info(p)
+                    samples.append({
+                        "id": f,
+                        "title": f.replace(".mp4", "").replace("_", " "),
+                        "filename": f,
+                        "duration": round(v_info["duration"], 2),
+                        "width": v_info["width"],
+                        "height": v_info["height"],
+                        "type": "local"
+                    })
+                except Exception:
+                    continue
     return jsonify({"samples": samples})
 
 
