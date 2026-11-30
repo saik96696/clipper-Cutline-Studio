@@ -119,6 +119,7 @@
           <select id="layoutSelect" class="select-custom">
             <option value="blur_bg" selected>Blurred background fill (1080×1920)</option>
             <option value="center_crop">Direct 9:16 speaker-centered crop</option>
+            <option value="black_bg">Solid clean black background (1080×1920)</option>
           </select>
         </div>
 
@@ -236,17 +237,29 @@
             <div class="form-group">
               <label class="form-label">Visual preset:</label>
               <div class="presets-grid">
-                <div class="preset-card active" data-preset="beast_yellow">
-                  <div class="preset-name">Beast Yellow</div>
-                  <div class="preset-sample preset-yellow">🔥 High Viral</div>
+                <div class="preset-card active" data-preset="inspire_gold">
+                  <div class="preset-name">Inspire Gold</div>
+                  <div class="preset-sample" style="background:#0b0e14;color:#FFD700;border:1px solid #FFD700;">✨ Gold Luxury</div>
+                </div>
+                <div class="preset-card" data-preset="crimson_energy">
+                  <div class="preset-name">Crimson Energy</div>
+                  <div class="preset-sample" style="background:#140508;color:#FF2A55;border:1px solid #FF2A55;">🔥 Crimson Vibe</div>
+                </div>
+                <div class="preset-card" data-preset="emerald_growth">
+                  <div class="preset-name">Emerald Growth</div>
+                  <div class="preset-sample" style="background:#04140D;color:#00F5A0;border:1px solid #00F5A0;">🌱 Growth Habit</div>
+                </div>
+                <div class="preset-card" data-preset="royal_purple">
+                  <div class="preset-name">Royal Purple</div>
+                  <div class="preset-sample" style="background:#14081F;color:#C084FC;border:1px solid #A855F7;">👑 Royal Mindset</div>
                 </div>
                 <div class="preset-card" data-preset="neon_cyan">
                   <div class="preset-name">Neon Cyan</div>
                   <div class="preset-sample preset-cyan">⚡ Cyber Glow</div>
                 </div>
-                <div class="preset-card" data-preset="minimal_dark">
-                  <div class="preset-name">Minimal Dark</div>
-                  <div class="preset-sample preset-white">🎯 Clean Glass</div>
+                <div class="preset-card" data-preset="beast_yellow">
+                  <div class="preset-name">Beast Yellow</div>
+                  <div class="preset-sample preset-yellow">🔥 High Viral</div>
                 </div>
               </div>
             </div>
@@ -259,9 +272,15 @@
                 <i class="fa-solid fa-closed-captioning" style="color: var(--tertiary);"></i>
                 <span>Subtitles</span>
               </div>
-              <button class="btn-secondary btn-sm" id="btnReconvertTanglish">
-                <i class="fa-solid fa-rotate"></i> Re-Tanglish
-              </button>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <div class="script-toggle-group" style="display:inline-flex;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+                  <button type="button" class="btn-toggle-script active" id="btnScriptTanglish" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:var(--primary);color:#fff;">Tanglish</button>
+                  <button type="button" class="btn-toggle-script" id="btnScriptNative" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:transparent;color:var(--text-muted);">Telugu</button>
+                </div>
+                <button class="btn-secondary btn-sm" id="btnReconvertTanglish">
+                  <i class="fa-solid fa-rotate"></i> Format
+                </button>
+              </div>
             </div>
 
             <p class="section-instruction">
@@ -361,7 +380,7 @@
       <div class="archive-description">
         Completed 1080p vertical MP4 files stored on disk from previous export jobs.
       </div>
-      <div class="clips-grid" id="libraryGrid" style="display: none;">
+      <div id="libraryGrid" style="display: none; flex-direction: column; gap: 10px; width: 100%;">
         <!-- Rendered short cards loaded via JS -->
       </div>
     </section>

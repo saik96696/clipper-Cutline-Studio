@@ -583,10 +583,20 @@ def generate_onscreen_hook_text(
     }
     callout = callouts.get(lang, "చివరి వరకు చూడండి!")
 
+    # Preset mapping tailored for inspirewithsai channel
+    preset_map = {
+        "wealth": "inspire_gold",
+        "medical": "emerald_growth",
+        "mindset": ["inspire_gold", "royal_purple", "crimson_energy"][clip_index % 3],
+        "general": ["inspire_gold", "crimson_energy", "emerald_growth", "royal_purple", "neon_cyan"][clip_index % 5]
+    }
+    preset = preset_map.get(topic, "inspire_gold")
+
     return {
         "top_hook": banner,
         "badge_text": badge,
         "callout_text": callout,
         "top_banner": banner,
-        "badge": badge
+        "badge": badge,
+        "style_preset": preset
     }

@@ -10,7 +10,8 @@ document.addEventListener("DOMContentLoaded", () => {
     clips: [],
     selectedClip: null,
     subtitles: [],
-    stylePreset: "beast_yellow",
+    stylePreset: "inspire_gold",
+    captionMode: "roman",
     layoutMode: "blur_bg",
     activeTaskInterval: null
   };
@@ -31,6 +32,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const durationSelect = document.getElementById("durationSelect");
   const layoutSelect = document.getElementById("layoutSelect");
   const captionModeSelect = document.getElementById("captionModeSelect");
+  const btnScriptTanglish = document.getElementById("btnScriptTanglish");
+  const btnScriptNative = document.getElementById("btnScriptNative");
 
   const clipsSection = document.getElementById("clipsSection");
   const clipsGrid = document.getElementById("clipsGrid");
@@ -300,7 +303,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function toggleLibraryArchive() {
     if (!libraryGrid) return;
     const isHidden = libraryGrid.style.display === "none";
-    libraryGrid.style.display = isHidden ? "grid" : "none";
+    libraryGrid.style.display = isHidden ? "flex" : "none";
     if (libraryChevron) {
       libraryChevron.className = isHidden ? "fa-solid fa-chevron-up" : "fa-solid fa-chevron-down";
     }
@@ -411,11 +414,26 @@ document.addEventListener("DOMContentLoaded", () => {
       currentEditingClipTitle.innerText = clip.title || `Clip (${clip.duration}s)`;
     }
 
-    inputHookTitle.value = clip.top_banner_text || "🔥 99% PEOPLE DON'T KNOW THIS!";
-    inputBadgeText.value = clip.badge_text || "💡 PRO SECRET";
+    let banner = clip.top_banner_text || "";
+    if (!banner || banner.includes("వైరల్ ఇన్‌సైట్") || banner.includes("VIRAL INSIGHT")) {
+      banner = "⚡ జీవితంలో ఎప్పటికీ మర్చిపోకూడని పాఠం";
+    }
+    inputHookTitle.value = banner;
+    inputBadgeText.value = clip.badge_text || "💡 ప్రో సీక్రెట్";
     inputStartTime.value = clip.start;
     inputEndTime.value = clip.end;
     updateDurationDisplay();
+
+    // Auto-select clip's relatable visual preset
+    const targetPreset = clip.style_preset || "inspire_gold";
+    state.stylePreset = targetPreset;
+    presetCards.forEach(c => {
+      if (c.getAttribute("data-preset") === targetPreset) {
+        c.classList.add("active");
+      } else {
+        c.classList.remove("active");
+      }
+    });
 
     updatePhoneMock();
     renderSubtitlesList();
@@ -505,31 +523,31 @@ document.addEventListener("DOMContentLoaded", () => {
   inputHookTitle.addEventListener("input", updatePhoneMock);
   inputBadgeText.addEventListener("input", updatePhoneMock);
 
+  const PRESET_THEMES = {
+    inspire_gold: { border: "#FFD700", badgeBg: "#FFD700", badgeColor: "#0B0E14", titleColor: "#FFD700", highlight: "#FFD700" },
+    crimson_energy: { border: "#FF2A55", badgeBg: "#FF2A55", badgeColor: "#FFFFFF", titleColor: "#FF2A55", highlight: "#FF2A55" },
+    emerald_growth: { border: "#00F5A0", badgeBg: "#00F5A0", badgeColor: "#04140D", titleColor: "#00F5A0", highlight: "#00F5A0" },
+    royal_purple: { border: "#A855F7", badgeBg: "#A855F7", badgeColor: "#FFFFFF", titleColor: "#C084FC", highlight: "#C084FC" },
+    neon_cyan: { border: "var(--accent-cyan)", badgeBg: "var(--accent-cyan)", badgeColor: "#000", titleColor: "var(--accent-cyan)", highlight: "var(--accent-cyan)" },
+    beast_yellow: { border: "var(--accent-yellow)", badgeBg: "var(--accent-yellow)", badgeColor: "#000", titleColor: "var(--accent-yellow)", highlight: "var(--accent-yellow)" },
+    minimal_dark: { border: "rgba(255,255,255,0.4)", badgeBg: "#fff", badgeColor: "#000", titleColor: "#fff", highlight: "#fff" }
+  };
+
+  function applyPresetToMock(presetName) {
+    const t = PRESET_THEMES[presetName] || PRESET_THEMES.inspire_gold;
+    mockTopBanner.style.borderColor = t.border;
+    mockBadgeText.style.background = t.badgeBg;
+    mockBadgeText.style.color = t.badgeColor;
+    mockBannerTitle.style.color = t.titleColor;
+    mockSubCard.querySelector(".word-highlight")?.style.setProperty("color", t.highlight, "important");
+  }
+
   presetCards.forEach(card => {
     card.addEventListener("click", () => {
       presetCards.forEach(c => c.classList.remove("active"));
       card.classList.add("active");
       state.stylePreset = card.getAttribute("data-preset");
-
-      if (state.stylePreset === "neon_cyan") {
-        mockTopBanner.style.borderColor = "var(--accent-cyan)";
-        mockBadgeText.style.background = "var(--accent-cyan)";
-        mockBadgeText.style.color = "#000";
-        mockBannerTitle.style.color = "var(--accent-cyan)";
-        mockSubCard.querySelector(".word-highlight")?.style.setProperty("color", "var(--accent-cyan)", "important");
-      } else if (state.stylePreset === "minimal_dark") {
-        mockTopBanner.style.borderColor = "rgba(255,255,255,0.4)";
-        mockBadgeText.style.background = "#fff";
-        mockBadgeText.style.color = "#000";
-        mockBannerTitle.style.color = "#fff";
-        mockSubCard.querySelector(".word-highlight")?.style.setProperty("color", "#fff", "important");
-      } else {
-        mockTopBanner.style.borderColor = "var(--accent-yellow)";
-        mockBadgeText.style.background = "var(--accent-yellow)";
-        mockBadgeText.style.color = "#000";
-        mockBannerTitle.style.color = "var(--accent-yellow)";
-        mockSubCard.querySelector(".word-highlight")?.style.setProperty("color", "var(--accent-yellow)", "important");
-      }
+      applyPresetToMock(state.stylePreset);
     });
   });
 
@@ -573,33 +591,58 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  async function setScriptMode(mode) {
+    state.captionMode = mode;
+    if (captionModeSelect) captionModeSelect.value = mode;
+
+    if (btnScriptTanglish && btnScriptNative) {
+      if (mode === "roman") {
+        btnScriptTanglish.style.background = "var(--primary)";
+        btnScriptTanglish.style.color = "#fff";
+        btnScriptNative.style.background = "transparent";
+        btnScriptNative.style.color = "var(--text-muted)";
+      } else {
+        btnScriptNative.style.background = "var(--primary)";
+        btnScriptNative.style.color = "#fff";
+        btnScriptTanglish.style.background = "transparent";
+        btnScriptTanglish.style.color = "var(--text-muted)";
+      }
+    }
+
+    if (state.subtitles.length > 0) {
+      showProgress("Converting Script", `Switching captions to ${mode === 'roman' ? 'Tanglish (Roman script)' : 'Telugu script'}...`, 50);
+      try {
+        const res = await fetch("/api/convert-tanglish", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subtitles: state.subtitles,
+            caption_mode: mode
+          })
+        });
+        const data = await res.json();
+        hideProgress();
+        if (data.success && data.subtitles) {
+          state.subtitles = data.subtitles;
+          renderSubtitlesList();
+          updatePhoneMock();
+        } else {
+          alert("Failed to convert subtitles: " + (data.error || "Unknown error"));
+        }
+      } catch (e) {
+        hideProgress();
+        alert("Error: " + e.message);
+      }
+    }
+  }
+
+  if (btnScriptTanglish) btnScriptTanglish.addEventListener("click", () => setScriptMode("roman"));
+  if (btnScriptNative) btnScriptNative.addEventListener("click", () => setScriptMode("native"));
+
   btnReconvertTanglish.addEventListener("click", async () => {
     if (state.subtitles.length === 0) return;
-    const captionMode = captionModeSelect ? captionModeSelect.value : "roman";
-    showProgress("Re-transliterating", "Converting and optimizing Tanglish subtitles...", 50);
-
-    try {
-      const res = await fetch("/api/convert-tanglish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subtitles: state.subtitles,
-          caption_mode: captionMode
-        })
-      });
-      const data = await res.json();
-      hideProgress();
-      if (data.success && data.subtitles) {
-        state.subtitles = data.subtitles;
-        renderSubtitlesList();
-        updatePhoneMock();
-      } else {
-        alert("Failed to convert subtitles: " + (data.error || "Unknown error"));
-      }
-    } catch (e) {
-      hideProgress();
-      alert("Error: " + e.message);
-    }
+    const captionMode = state.captionMode || (captionModeSelect ? captionModeSelect.value : "roman");
+    setScriptMode(captionMode);
   });
 
   function updateDurationDisplay() {
@@ -642,7 +685,8 @@ document.addEventListener("DOMContentLoaded", () => {
       badge_text: inputBadgeText.value.trim(),
       subtitles: state.subtitles,
       layout_mode: layoutSelect.value,
-      style_preset: state.stylePreset
+      style_preset: state.stylePreset || "inspire_gold",
+      caption_mode: state.captionMode || (captionModeSelect ? captionModeSelect.value : "roman")
     };
 
     showProgress("Initializing Render Engine", "Sending render configuration to FFmpeg & Pillow...", 10);
@@ -718,34 +762,36 @@ document.addEventListener("DOMContentLoaded", () => {
 
       shorts.forEach(s => {
         const card = document.createElement("div");
-        card.className = "clip-card";
-        card.style.cursor = "default";
+        card.className = "archive-item-card";
+        card.style.cssText = "display: flex; gap: 14px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; align-items: center; width: 100%; box-sizing: border-box;";
         const safeVideoUrl = encodeURI(s.video_url || "");
         const safeFilename = escapeHtml(s.filename || "");
         const safeTitle = escapeHtml(s.title || "");
         const safeSrtUrl = s.srt_url ? encodeURI(s.srt_url) : "";
         card.innerHTML = `
-          <div style="width: 100%; aspect-ratio: 9/16; background: #000; border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 0.75rem;">
+          <div style="width: 76px; height: 124px; flex-shrink: 0; background: #000; border-radius: 6px; overflow: hidden;">
             <video src="${safeVideoUrl}" controls playsinline style="width: 100%; height: 100%; object-fit: cover;"></video>
           </div>
-          <div style="font-size: 0.72rem; color: var(--accent-yellow); font-weight: 700; margin-bottom: 0.35rem;">
-            <i class="fa-solid fa-box-archive"></i> Saved Export
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-size: 0.72rem; color: #FFD700; font-weight: 700; margin-bottom: 4px;">
+              <i class="fa-solid fa-box-archive"></i> Saved Export &bull; 1080×1920
+            </div>
+            <h4 style="font-size: 0.92rem; font-weight: 600; color: #fff; margin: 0 0 6px 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;">${safeTitle}</h4>
+            <div style="font-size: 0.75rem; color: var(--text-dim);">
+              Size: ${s.size_mb} MB &bull; MP4
+            </div>
           </div>
-          <h4 class="clip-title" style="font-size: 0.95rem;">${safeTitle}</h4>
-          <div style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
-            Size: ${s.size_mb} MB &bull; 1080x1920 (9:16 Vertical)
-          </div>
-          <div style="display: flex; gap: 0.5rem; margin-top: auto; align-items: center;">
-            <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="flex: 1; justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;">
+          <div style="display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;">
+            <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="font-size: 0.75rem; padding: 6px 14px; text-decoration: none; justify-content: center;">
               <i class="fa-solid fa-download"></i> MP4
             </a>
             ${safeSrtUrl ? `
-              <a href="${safeSrtUrl}" download class="btn-secondary" style="justify-content: center; text-decoration: none; font-size: 0.8rem; padding: 0.5rem;" title="Download Subtitles">
+              <a href="${safeSrtUrl}" download class="btn-secondary" style="font-size: 0.75rem; padding: 4px 10px; text-decoration: none; justify-content: center;">
                 <i class="fa-solid fa-file-lines"></i> SRT
               </a>
             ` : ""}
-            <button class="btn-secondary btn-delete-archive" data-filename="${safeFilename}" style="justify-content: center; font-size: 0.8rem; padding: 0.5rem 0.75rem; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.4); cursor: pointer;" title="Delete this short">
-              <i class="fa-solid fa-trash-can"></i>
+            <button class="btn-secondary btn-delete-archive" data-filename="${safeFilename}" style="font-size: 0.75rem; padding: 4px 10px; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.4); cursor: pointer;" title="Delete this short">
+              <i class="fa-solid fa-trash-can"></i> Delete
             </button>
           </div>
         `;

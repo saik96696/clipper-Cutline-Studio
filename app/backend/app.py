@@ -399,7 +399,7 @@ def convert_tanglish():
     if subtitles is None or not isinstance(subtitles, list):
         return jsonify({"success": False, "error": "Missing or invalid 'subtitles' array"}), 400
 
-    caption_mode = data.get("caption_mode", "native")
+    caption_mode = data.get("caption_mode", "roman")
     max_words = int(data.get("max_words_per_screen", 5))
 
     optimized = optimize_subtitle_segments_for_shorts(
@@ -443,15 +443,28 @@ def render_short():
     if len(subtitles) > 500:
         return jsonify({"success": False, "error": "Exceeded maximum subtitle count (500)"}), 400
 
+    # If caption_mode == "roman", ensure subtitle lines are transliterated
+    caption_mode = data.get("caption_mode")
+    if caption_mode == "roman":
+        for sub in subtitles:
+            txt = sub.get("text", "")
+            if any('\u0c00' <= ch <= '\u0c7f' for ch in txt):
+                trans = telugu_to_tanglish(txt)
+                sub["text"] = trans
+                sub["words"] = trans.split()
+
     # R5: Validate layout & preset
     layout_mode = data.get("layout_mode", "blur_bg")
-    if layout_mode not in ("blur_bg", "center_crop"):
-        return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: blur_bg, center_crop"}), 400
+    if layout_mode not in ("blur_bg", "center_crop", "black_bg"):
+        return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: blur_bg, center_crop, black_bg"}), 400
 
-    style_preset = data.get("style_preset", "beast_yellow")
-    allowed_presets = ("beast_yellow", "neon_cyan", "cyber_glow", "minimal_dark", "clean_glass", "neon_magenta", "fire_gradient")
+    style_preset = data.get("style_preset", "inspire_gold")
+    allowed_presets = (
+        "inspire_gold", "crimson_energy", "emerald_growth", "royal_purple",
+        "beast_yellow", "neon_cyan", "cyber_glow", "minimal_dark", "clean_glass", "neon_magenta", "fire_gradient"
+    )
     if style_preset not in allowed_presets:
-        return jsonify({"success": False, "error": f"Invalid style_preset '{style_preset}'"}), 400
+        return jsonify({"success": False, "error": f"Invalid style_preset '{style_preset}'. Allowed presets: {', '.join(allowed_presets)}"}), 400
 
     url = data.get("url")
     filename = data.get("filename")

@@ -23,28 +23,31 @@ from .tanglish_engine import (
 )
 
 LATIN_KEYWORDS = [
-    "secret", "trick", "method", "hack", "step", "reason", "because",
-    "how to", "why", "fact", "truth", "mistake", "never", "always",
-    "number", "first", "second", "rule", "result", "formula", "system",
-    "free", "cost", "tips", "solution", "proven", "powerful", "simple",
-    "doctor", "patient", "success", "life", "money"
+    "inspire", "inspiration", "motivation", "success", "dream", "goals", "discipline",
+    "hard work", "never give up", "mindset", "struggle", "failure", "courage",
+    "strength", "believe", "focus", "habits", "lesson", "wisdom", "change",
+    "transformation", "powerful", "growth", "purpose", "destiny", "truth",
+    "secret", "trick", "method", "rule", "result", "doctor", "life", "money", "free"
 ]
 
 TELUGU_KEYWORDS = [
-    "సర్జరీ", "భయం", "నొప్పి", "లైఫ్", "జీవితం", "తప్పు", "మార్పు", "ఆరోగ్యం",
-    "బాధ", "డబ్బు", "రియలైజ్", "డాక్టర్", "పేషెంట్", "సక్సెస్", "ముఖ్యమైన",
-    "రహస్యం", "ఎందుకు", "ఎలా", "నిజం", "ఫలితం", "సూత్రం", "చిట్కా"
+    "ప్రేరణ", "విజయం", "లక్ష్యం", "ఆశ", "జీవితం", "పాఠం", "కష్టం", "మార్పు",
+    "ఆలోచన", "శక్తి", "నమ్మకం", "ధైర్యం", "ఓటమి", "భయం", "సాధన", "కల",
+    "పరిశ్రమ", "క్రమశిక్షణ", "గెలుపు", "సవాలు", "ఆత్మవిశ్వాసం", "గుండె",
+    "మారాలి", "ఆలోచించండి", "సక్సెస్", "సాధించాలి", "లైఫ్", "విలువైన", "రహస్యం",
+    "నిజం", "ముఖ్యమైన", "భవిష్యత్తు", "డాక్టర్", "ఆరోగ్యం", "డబ్బు"
 ]
 
 TAMIL_KEYWORDS = [
-    "ragasiyam", "mukkiyam", "mukkiyamaana", "unmai", "theriyuma", "epdi",
-    "yaen", "idhai", "solren", "thappu", "mudhal", "rendaavadhu",
+    "vetri", "vazhkai", "nambikkai", "kanavu", "ragasiyam", "mukkiyam", "mukkiyamaana",
+    "unmai", "theriyuma", "epdi", "yaen", "idhai", "solren", "thappu", "mudhal",
     "vazhi", "super", "kattayam", "marakkaadheenga", "paakkalaam"
 ]
 
 HOOK_STARTERS_MAP = {
     "te": [
         "మీకు తెలుసా", "ఇది చూడండి", "ముఖ్యమైన", "రహస్యం", "ఎందుకు", "ఎలా",
+        "జీవితంలో", "ఒక్క విషయం గుర్తుపెట్టుకోండి", "ఎప్పటికీ మర్చిపోవద్దు",
         "did you know", "if you want", "here is why", "the biggest", "stop doing",
         "watch this", "what happens when"
     ],
@@ -54,7 +57,7 @@ HOOK_STARTERS_MAP = {
     ],
     "en": [
         "did you know", "if you want", "here is why", "the biggest", "stop doing",
-        "this one", "watch this", "what happens when", "the secret behind"
+        "never forget", "the secret to", "watch this", "what happens when", "the secret behind"
     ]
 }
 
@@ -68,10 +71,11 @@ class GeminiClipItem(BaseModel):
     info_density_score: Optional[int] = Field(default=None, ge=0, le=100, description="Information density score 0-100")
     hook_strength: Optional[int] = Field(default=None, ge=0, le=100, description="Hook strength score 0-100")
     hook_reason: Optional[str] = Field(default=None, description="Why this hook works based on content")
-    value_takeaway: Optional[str] = Field(default=None, description="Key value takeaway for viewer")
+    value_takeaway: Optional[str] = Field(default=None, description="Key inspirational value takeaway for viewer")
     top_banner_text: Optional[str] = Field(default=None, description="Punchy upper banner text with emoji")
     badge_text: Optional[str] = Field(default=None, description="Sub-badge chip text")
     callout_text: Optional[str] = Field(default=None, description="Call-to-action text")
+    style_preset: Optional[str] = Field(default="inspire_gold", description="Visual preset: inspire_gold, crimson_energy, emerald_growth, royal_purple, neon_cyan")
 
 
 def slice_and_rebase(
@@ -266,6 +270,21 @@ class RetentionAnalyzer:
                 with open(cache_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, list) and len(data) > 0:
+                        lang = self._detect_dominant_lang(transcript_segments, video_title)
+                        for idx, clip in enumerate(data):
+                            banner = clip.get("top_banner_text", "")
+                            if not banner or "వైరల్ ఇన్‌సైట్" in banner or "వైరల్ ఇన్సైట్" in banner or "VIRAL INSIGHT" in banner:
+                                subs = clip.get("subtitles", [])
+                                clip_text = " ".join([s.get("text", "") for s in subs])
+                                hook_data = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
+                                clip["top_banner_text"] = hook_data["top_hook"]
+                                clip["badge_text"] = hook_data["badge_text"]
+                                clip["title"] = f"Clip #{idx + 1}: {hook_data['top_hook']}"
+                            if not clip.get("style_preset"):
+                                subs = clip.get("subtitles", [])
+                                clip_text = " ".join([s.get("text", "") for s in subs])
+                                hook_data = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
+                                clip["style_preset"] = hook_data.get("style_preset", "inspire_gold")
                         return data
         except Exception as e:
             print(f"Cache read error: {e}")
@@ -488,6 +507,7 @@ class RetentionAnalyzer:
                 "top_banner_text": hook_data["top_hook"],
                 "badge_text": hook_data["badge_text"],
                 "callout_text": hook_data["callout_text"],
+                "style_preset": hook_data.get("style_preset", "inspire_gold"),
                 "subtitles": optimized_subs,
                 "source": "heuristic"
             })
@@ -548,8 +568,8 @@ class RetentionAnalyzer:
 
         for w_start, w_end, w_transcript in windows:
             prompt = f"""
-Act as an elite YouTube Shorts Producer. Analyze this video transcript segment ({w_start:.0f}s to {w_end:.0f}s)
-and identify the TOP 2-4 self-contained viral moments strictly 30.0 to {max_duration:.0f} seconds long.
+Act as an elite YouTube Shorts Producer for the channel @inspirewithsai (Inspiring, motivational, mindset, life wisdom, success lessons, personal growth).
+Analyze this video transcript segment ({w_start:.0f}s to {w_end:.0f}s) and identify the TOP 2-4 self-contained inspiring viral moments strictly 30.0 to {max_duration:.0f} seconds long.
 VIDEO TITLE: {video_title}
 DESCRIPTION: {video_description}
 
@@ -558,9 +578,11 @@ TRANSCRIPT:
 
 Rules:
 1. Clip duration (end_time - start_time) MUST be strictly between 25.0 and {max_duration:.1f} seconds.
-2. Select moments with strong curiosity hooks, clear narrative arc, and satisfying insight.
-3. Accurate verbatim start_time and end_time matching the transcript.
-4. Output structured JSON adhering to the provided schema. Do not generate subtitles; timestamps will be sliced locally.
+2. Select inspiring moments with strong curiosity hooks, clear narrative arc, life lessons, and satisfying emotional or intellectual payoff.
+3. Top banner hook text must be unique, impactful, and directly relatable to the transcript of that clip. NEVER output generic phrases like "వైరల్ ఇన్‌సైట్".
+4. Choose an appropriate style_preset (inspire_gold, crimson_energy, emerald_growth, royal_purple, neon_cyan).
+5. Accurate verbatim start_time and end_time matching the transcript.
+6. Output structured JSON adhering to the provided schema. Do not generate subtitles; timestamps will be sliced locally.
 """
             try:
                 response = client.models.generate_content(
@@ -668,6 +690,7 @@ Rules:
                 "top_banner_text": top_banner,
                 "badge_text": badge_text,
                 "callout_text": callout_text,
+                "style_preset": item.get("style_preset") or hook_fallback.get("style_preset", "inspire_gold"),
                 "subtitles": optimized_subs,
                 "source": "gemini"
             })

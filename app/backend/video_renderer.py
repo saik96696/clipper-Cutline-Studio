@@ -212,12 +212,56 @@ def draw_text_with_emojis(
 
 
 STYLE_PRESETS = {
+    "inspire_gold": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD700",
+        "stroke_color": "#000000",
+        "stroke_width": 0,
+        "box_bg": None,
+        "badge_bg": "#FFD700",
+        "badge_text": "#0B0E14",
+        "top_banner_bg": "#0B0E14",
+        "top_banner_border": "#FFD700"
+    },
+    "crimson_energy": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF2A55",
+        "stroke_color": "#000000",
+        "stroke_width": 0,
+        "box_bg": None,
+        "badge_bg": "#FF2A55",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": "#140508",
+        "top_banner_border": "#FF2A55"
+    },
+    "emerald_growth": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#00F5A0",
+        "stroke_color": "#000000",
+        "stroke_width": 0,
+        "box_bg": None,
+        "badge_bg": "#00F5A0",
+        "badge_text": "#04140D",
+        "top_banner_bg": "#04140D",
+        "top_banner_border": "#00F5A0"
+    },
+    "royal_purple": {
+        "text_color": "#FFFFFF",
+        "highlight_color": "#C084FC",
+        "stroke_color": "#000000",
+        "stroke_width": 0,
+        "box_bg": None,
+        "badge_bg": "#A855F7",
+        "badge_text": "#FFFFFF",
+        "top_banner_bg": "#14081F",
+        "top_banner_border": "#A855F7"
+    },
     "beast_yellow": {
         "text_color": "#FFFFFF",
         "highlight_color": "#FFD700",
         "stroke_color": "#000000",
-        "stroke_width": 4,
-        "box_bg": (0, 0, 0, 192),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#FFD700",
         "badge_text": "#000000",
         "top_banner_bg": "#111111",
@@ -227,8 +271,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#00F0FF",
         "stroke_color": "#000000",
-        "stroke_width": 4,
-        "box_bg": (10, 15, 30, 216),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#00F0FF",
         "badge_text": "#050B14",
         "top_banner_bg": "#080E1A",
@@ -238,8 +282,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#00F0FF",
         "stroke_color": "#000000",
-        "stroke_width": 4,
-        "box_bg": (10, 15, 30, 216),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#00F0FF",
         "badge_text": "#050B14",
         "top_banner_bg": "#080E1A",
@@ -249,8 +293,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#FF3366",
         "stroke_color": "#111111",
-        "stroke_width": 3,
-        "box_bg": (255, 255, 255, 40),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#FF3366",
         "badge_text": "#FFFFFF",
         "top_banner_bg": (20, 20, 20, 216),
@@ -260,8 +304,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#FF3366",
         "stroke_color": "#111111",
-        "stroke_width": 3,
-        "box_bg": (255, 255, 255, 40),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#FF3366",
         "badge_text": "#FFFFFF",
         "top_banner_bg": (20, 20, 20, 216),
@@ -271,8 +315,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#FF007F",
         "stroke_color": "#000000",
-        "stroke_width": 4,
-        "box_bg": (20, 0, 30, 204),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#FF007F",
         "badge_text": "#FFFFFF",
         "top_banner_bg": "#14001F",
@@ -282,8 +326,8 @@ STYLE_PRESETS = {
         "text_color": "#FFFFFF",
         "highlight_color": "#FF4500",
         "stroke_color": "#000000",
-        "stroke_width": 4,
-        "box_bg": (30, 10, 0, 216),
+        "stroke_width": 0,
+        "box_bg": None,
         "badge_bg": "#FF4500",
         "badge_text": "#FFFFFF",
         "top_banner_bg": "#1F0A00",
@@ -378,6 +422,11 @@ class VideoRenderer:
             cap = cv2.VideoCapture(video_path)
             if not cap.isOpened():
                 return 0.5
+
+            if not os.path.isabs(model_path):
+                candidate_model = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", "face_detection_yunet.onnx"))
+                if os.path.exists(candidate_model):
+                    model_path = candidate_model
 
             detector = None
             if os.path.exists(model_path):
@@ -542,6 +591,11 @@ class VideoRenderer:
                 base_filter = (
                     f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:{crop_x_expr}:0[base_layer]"
                 )
+            elif layout_mode == "black_bg" and not v_info["is_vertical"]:
+                # Solid clean black background letterbox (1080x1920)
+                base_filter = (
+                    "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black[base_layer]"
+                )
             else:
                 base_filter = (
                     "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black[base_layer]"
@@ -550,15 +604,28 @@ class VideoRenderer:
             filter_parts = [base_filter]
             current_layer = "base_layer"
 
-            # Chain overlay inputs
+            # Chain overlay inputs with smooth subtitle in-and-out animation
             for idx, ov in enumerate(overlay_data):
                 img_input_idx = idx + 1
                 next_layer = f"v_ov_{idx}"
                 s_t = max(0.0, float(ov["start"]))
                 e_t = max(s_t + 0.1, float(ov["end"]))
-                filter_parts.append(
-                    f"[{current_layer}][{img_input_idx}:v]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})'[{next_layer}]"
-                )
+                is_sub = ov.get("is_sub", False)
+
+                if is_sub and (e_t - s_t) > 0.25:
+                    fade_d = min(0.12, (e_t - s_t) * 0.25)
+                    faded_layer = f"faded_{idx}"
+                    fade_out_st = max(s_t, e_t - fade_d)
+                    filter_parts.append(
+                        f"[{img_input_idx}:v]format=yuva420p,fade=t=in:st={s_t:.2f}:d={fade_d:.2f}:alpha=1,fade=t=out:st={fade_out_st:.2f}:d={fade_d:.2f}:alpha=1[{faded_layer}]"
+                    )
+                    filter_parts.append(
+                        f"[{current_layer}][{faded_layer}]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})'[{next_layer}]"
+                    )
+                else:
+                    filter_parts.append(
+                        f"[{current_layer}][{img_input_idx}:v]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})'[{next_layer}]"
+                    )
                 current_layer = next_layer
 
             filter_complex_str = ";".join(filter_parts)
@@ -654,7 +721,8 @@ class VideoRenderer:
         overlays.append({
             "image_path": banner_img_path,
             "start": 0.0,
-            "end": round(clip_duration, 2)
+            "end": round(clip_duration, 2),
+            "is_sub": False
         })
 
         # 2. Subtitle Burst Cards
@@ -675,7 +743,8 @@ class VideoRenderer:
             overlays.append({
                 "image_path": sub_img_path,
                 "start": round(s_start, 2),
-                "end": round(s_end, 2)
+                "end": round(s_end, 2),
+                "is_sub": True
             })
 
         return overlays
@@ -685,7 +754,8 @@ class VideoRenderer:
         output_path: str,
         hook_text: str,
         badge_text: str,
-        preset: Dict[str, Any]
+        preset: Dict[str, Any],
+        watermark_text: str = "✨ @inspirewithsai"
     ):
         card_w, card_h = 1080, 1920
         img = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
@@ -745,6 +815,31 @@ class VideoRenderer:
             stroke_width=2
         )
 
+        # Channel Watermark (Bottom Middle) - Request 6
+        if watermark_text:
+            wm_font = get_system_font(size=26, bold=True, text_sample=watermark_text)
+            wm_w, wm_h = measure_text_with_emojis(watermark_text, wm_font, 26)
+            wm_x = (card_w - wm_w) // 2
+            wm_y = 1750
+
+            pill_pad_x, pill_pad_y = 20, 8
+            draw.rounded_rectangle(
+                (wm_x - pill_pad_x, wm_y - pill_pad_y, wm_x + wm_w + pill_pad_x, wm_y + wm_h + pill_pad_y),
+                radius=16,
+                fill=(10, 14, 22, 180),
+                outline=preset.get("top_banner_border", "#FFD700"),
+                width=1
+            )
+            draw_text_with_emojis(
+                base_image=img,
+                start_x=wm_x,
+                start_y=wm_y,
+                text=watermark_text,
+                text_font=wm_font,
+                font_size=26,
+                text_color="#FFFFFF"
+            )
+
         img.save(output_path, "PNG")
 
     def _create_subtitle_card(
@@ -781,7 +876,6 @@ class VideoRenderer:
         total_text_h = len(lines) * line_h
         base_y = int(canvas_h * 0.76) - (total_text_h // 2)
 
-        draw = ImageDraw.Draw(img)
         w_global_idx = 0
 
         for l_idx, line_words in enumerate(lines):
@@ -790,17 +884,23 @@ class VideoRenderer:
             lx = (canvas_w - lw) // 2
             ly = base_y + (l_idx * line_h)
 
-            pad_x, pad_y = 20, 10
-            draw.rounded_rectangle(
-                (lx - pad_x, ly - pad_y, lx + lw + pad_x, ly + lh + pad_y),
-                radius=16,
-                fill=preset["box_bg"]
-            )
-
+            # Request 4: Clean modern text ONLY without rectangular background box and thick borders
             word_x = lx
             for w in line_words:
                 is_active = (w_global_idx == active_word_index)
                 color = preset["highlight_color"] if is_active else preset["text_color"]
+
+                # Soft drop shadow for legibility over bright video frames
+                draw_text_with_emojis(
+                    base_image=img,
+                    start_x=word_x + 2,
+                    start_y=ly + 2,
+                    text=w,
+                    text_font=font,
+                    font_size=font_size,
+                    text_color="#000000"
+                )
+                # Main text
                 draw_text_with_emojis(
                     base_image=img,
                     start_x=word_x,
@@ -808,9 +908,7 @@ class VideoRenderer:
                     text=w,
                     text_font=font,
                     font_size=font_size,
-                    text_color=color,
-                    stroke_color=preset["stroke_color"],
-                    stroke_width=preset["stroke_width"]
+                    text_color=color
                 )
                 ww, _ = measure_text_with_emojis(w + " ", font, font_size)
                 word_x += ww
