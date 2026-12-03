@@ -24,7 +24,17 @@ if not HAS_RAQM:
 FONTS_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "fonts"))
 
 
-def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "") -> ImageFont.FreeTypeFont:
+ENGLISH_FONT_CHOICES = {
+    "arial_black": [("/System/Library/Fonts/Supplemental/Arial Black.ttf", 0)],
+    "futura": [("/System/Library/Fonts/Supplemental/Futura.ttc", 2)],
+    "helvetica_neue": [("/System/Library/Fonts/HelveticaNeue.ttc", 1)],
+    "avenir_next": [("/System/Library/Fonts/Avenir Next.ttc", 7), ("/System/Library/Fonts/Avenir Next.ttc", 0)],
+    "sf_rounded": [("/System/Library/Fonts/SFNSRounded.ttf", 0)],
+    "noto_bold": [(os.path.join(FONTS_DIR, "NotoSans-Bold.ttf"), 0)],
+}
+
+
+def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "", english_font: str = "arial_black") -> ImageFont.FreeTypeFont:
     """Find and load high quality font supporting Telugu, Tamil, and Latin with bundled font priority."""
     has_telugu = any('\u0c00' <= ch <= '\u0c7f' for ch in text_sample)
     has_tamil = any('\u0b80' <= ch <= '\u0bff' for ch in text_sample)
@@ -73,19 +83,24 @@ def get_system_font(size: int = 48, bold: bool = True, text_sample: str = "") ->
             except Exception:
                 pass
 
-    # Latin / Generic candidates
-    latin_candidates = [
-        bundled_latin_bold,
-        bundled_telugu_bold,
-        "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/HelveticaNeue.ttc",
-        "/Library/Fonts/Arial.ttf"
-    ]
-    for p in latin_candidates:
-        if os.path.exists(p):
+    # Latin / Generic candidates (prioritize selected English font)
+    latin_candidates = []
+    for fpath, idx in ENGLISH_FONT_CHOICES.get(english_font, []):
+        latin_candidates.append((fpath, idx))
+    latin_candidates.extend([
+        (os.path.join(FONTS_DIR, "NotoSans-Bold.ttf"), 0),
+        (bundled_latin_bold, 0),
+        (bundled_telugu_bold, 0),
+        ("/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf", 0),
+        ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+        ("/System/Library/Fonts/HelveticaNeue.ttc", 1),
+        ("/Library/Fonts/Arial.ttf", 0)
+    ])
+    for item in latin_candidates:
+        fpath, idx = item if isinstance(item, tuple) else (item, 0)
+        if os.path.exists(fpath):
             try:
-                return ImageFont.truetype(p, size)
+                return ImageFont.truetype(fpath, size, index=idx)
             except Exception:
                 continue
 
@@ -504,12 +519,15 @@ class VideoRenderer:
         end_time: float,
         top_hook_banner: str,
         subtitles: List[Dict[str, Any]],
-        badge_text: str = "💡 PRO SECRET",
-        layout_mode: str = "blur_bg",
-        style_preset: str = "beast_yellow",
+        badge_text: str = "",
+        layout_mode: str = "square_black",
+        style_preset: str = "inspire_gold",
         output_filename: Optional[str] = None,
         progress_callback: Optional[Callable[[int, str], None]] = None,
-        crop_focus: Optional[str] = None
+        crop_focus: Optional[str] = None,
+        on_screen_text: Optional[List[Dict[str, Any]]] = None,
+        emphasis_words: Optional[List[str]] = None,
+        english_font: str = "arial_black"
     ) -> Dict[str, Any]:
         """
         R1: Single-pass FFmpeg rendering with cheap downscaled background blur
@@ -542,7 +560,11 @@ class VideoRenderer:
                 badge_text=badge_text,
                 subtitles=subtitles,
                 style_preset=style_preset,
-                clip_duration=clip_duration
+                clip_duration=clip_duration,
+                layout_mode=layout_mode,
+                on_screen_text=on_screen_text,
+                emphasis_words=emphasis_words,
+                english_font=english_font
             )
 
             if progress_callback:
@@ -559,10 +581,37 @@ class VideoRenderer:
 
             # Add each overlay PNG as an input
             for ov in overlay_data:
-                cmd.extend(["-i", ov["image_path"]])
+                if ov.get("is_sub"):
+                    ov_dur = max(0.2, float(ov["end"]) - float(ov["start"]))
+                    cmd.extend(["-loop", "1", "-t", f"{ov_dur:.3f}", "-i", ov["image_path"]])
+                else:
+                    cmd.extend(["-i", ov["image_path"]])
 
             # Vertical formatting filter
-            if layout_mode == "blur_bg" and not v_info["is_vertical"]:
+            if layout_mode == "square_black":
+                # Reference Reels Style: ~1:1 square speaker-centered crop (1080x1040) on solid black 1080x1920 canvas
+                speaker_x = 0.5
+                if crop_focus == "left":
+                    speaker_x = 0.30
+                elif crop_focus == "right":
+                    speaker_x = 0.70
+                elif crop_focus == "center":
+                    speaker_x = 0.50
+                elif isinstance(crop_focus, (int, float)):
+                    speaker_x = float(crop_focus)
+                elif not v_info["is_vertical"]:
+                    if progress_callback:
+                        progress_callback(12, "Centering speaking person in square frame...")
+                    speaker_x = self.detect_speaker_center_x(input_video_path, start_time, end_time)
+
+                crop_x_expr = f"min(max(0\\,in_w*{speaker_x:.4f}-540)\\,in_w-1080)"
+                crop_y_expr = "max(0\\,(in_h-1040)/2)"
+                base_filter = (
+                    f"[0:v]scale=1080:1040:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop=1080:1040:{crop_x_expr}:{crop_y_expr},"
+                    f"pad=1080:1920:0:440:color=black[base_layer]"
+                )
+            elif layout_mode == "blur_bg" and not v_info["is_vertical"]:
                 # R1: Cheap background blur (downscale to 135x240, boxblur=4:2, bicubic upscale to 1080x1920)
                 # Foreground scaled with scale=1080:-2 so height is always even
                 base_filter = (
@@ -601,6 +650,8 @@ class VideoRenderer:
                     "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black[base_layer]"
                 )
 
+            # Normalize video PTS to 0.000 so overlays and audio stay frame-accurate
+            base_filter = "[0:v]setpts=PTS-STARTPTS[v_in];" + base_filter.replace("[0:v]", "[v_in]")
             filter_parts = [base_filter]
             current_layer = "base_layer"
 
@@ -613,14 +664,15 @@ class VideoRenderer:
                 is_sub = ov.get("is_sub", False)
 
                 if is_sub and (e_t - s_t) > 0.25:
-                    fade_d = min(0.12, (e_t - s_t) * 0.25)
+                    ov_dur = max(0.2, e_t - s_t)
+                    fade_d = min(0.12, ov_dur * 0.25)
                     faded_layer = f"faded_{idx}"
-                    fade_out_st = max(s_t, e_t - fade_d)
+                    fade_out_st = max(0.0, ov_dur - fade_d)
                     filter_parts.append(
-                        f"[{img_input_idx}:v]format=yuva420p,fade=t=in:st={s_t:.2f}:d={fade_d:.2f}:alpha=1,fade=t=out:st={fade_out_st:.2f}:d={fade_d:.2f}:alpha=1[{faded_layer}]"
+                        f"[{img_input_idx}:v]format=yuva420p,fade=t=in:st=0:d={fade_d:.2f}:alpha=1,fade=t=out:st={fade_out_st:.2f}:d={fade_d:.2f}:alpha=1,setpts=PTS-STARTPTS+{s_t:.2f}/TB[{faded_layer}]"
                     )
                     filter_parts.append(
-                        f"[{current_layer}][{faded_layer}]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})'[{next_layer}]"
+                        f"[{current_layer}][{faded_layer}]overlay=0:0:enable='between(t,{s_t:.2f},{e_t:.2f})':eof_action=pass[{next_layer}]"
                     )
                 else:
                     filter_parts.append(
@@ -634,9 +686,13 @@ class VideoRenderer:
                 "-filter_complex", filter_complex_str,
                 "-map", f"[{current_layer}]",
                 "-map", "0:a?",
+            ])
+            if v_info.get("has_audio"):
+                cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
+            cmd.extend([
                 "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "20",
+                "-preset", "fast",
+                "-crf", "17",
                 "-c:a", "aac",
                 "-b:a", "192k",
                 "-pix_fmt", "yuv420p",
@@ -705,18 +761,24 @@ class VideoRenderer:
         badge_text: str,
         subtitles: List[Dict[str, Any]],
         style_preset: str,
-        clip_duration: float
+        clip_duration: float,
+        layout_mode: str = "square_black",
+        on_screen_text: Optional[List[Dict[str, Any]]] = None,
+        emphasis_words: Optional[List[str]] = None,
+        english_font: str = "arial_black"
     ) -> List[Dict[str, Any]]:
-        preset = STYLE_PRESETS.get(style_preset, STYLE_PRESETS["beast_yellow"])
+        preset = STYLE_PRESETS.get(style_preset, STYLE_PRESETS["inspire_gold"])
         overlays = []
 
-        # 1. Top Hook Banner Overlay (Visible throughout clip duration)
+        # 1. Top Hook Banner + Watermark Overlay (Visible throughout clip duration)
         banner_img_path = os.path.join(temp_dir, "top_banner_card.png")
         self._create_top_hook_card(
             output_path=banner_img_path,
             hook_text=top_hook_banner,
             badge_text=badge_text,
-            preset=preset
+            preset=preset,
+            layout_mode=layout_mode,
+            english_font=english_font
         )
         overlays.append({
             "image_path": banner_img_path,
@@ -725,7 +787,37 @@ class VideoRenderer:
             "is_sub": False
         })
 
-        # 2. Subtitle Burst Cards
+        # 2. Timed On-Screen Callout Lines (if provided by Gemini)
+        if on_screen_text:
+            for idx, ost in enumerate(on_screen_text):
+                ost_txt = str(ost.get("text", "")).strip()
+                if not ost_txt:
+                    continue
+                o_start = float(ost.get("start", 0.0))
+                o_end = float(ost.get("end", o_start + 4.0))
+                if o_end <= o_start:
+                    continue
+                ost_path = os.path.join(temp_dir, f"ost_{idx:03d}.png")
+                self._create_on_screen_callout_card(
+                    output_path=ost_path,
+                    text=ost_txt,
+                    preset=preset,
+                    layout_mode=layout_mode
+                )
+                overlays.append({
+                    "image_path": ost_path,
+                    "start": round(o_start, 2),
+                    "end": round(min(clip_duration, o_end), 2),
+                    "is_sub": True
+                })
+
+        # 3. Subtitle Burst Cards
+        emp_tokens = set()
+        if emphasis_words:
+            for ew in emphasis_words:
+                for tok in str(ew).lower().split():
+                    emp_tokens.add(tok.strip(".,!?\"'"))
+
         for idx, sub in enumerate(subtitles):
             s_start = float(sub.get("start", 0.0))
             s_end = float(sub.get("end", s_start + 2.0))
@@ -738,7 +830,10 @@ class VideoRenderer:
                 output_path=sub_img_path,
                 text=text,
                 preset=preset,
-                active_word_index=0
+                active_word_index=0,
+                layout_mode=layout_mode,
+                emphasis_tokens=emp_tokens,
+                english_font=english_font
             )
             overlays.append({
                 "image_path": sub_img_path,
@@ -749,95 +844,173 @@ class VideoRenderer:
 
         return overlays
 
+    def _create_on_screen_callout_card(
+        self,
+        output_path: str,
+        text: str,
+        preset: Dict[str, Any],
+        layout_mode: str = "square_black"
+    ):
+        """Render a clean timed on-screen reinforcement note in the bottom black bar (or upper bar)."""
+        canvas_w, canvas_h = 1080, 1920
+        img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+
+        font_size = 34
+        font = get_system_font(size=font_size, bold=True, text_sample=text)
+        tw, th = measure_text_with_emojis(text, font, font_size)
+        if tw > 920:
+            font_size = 28
+            font = get_system_font(size=font_size, bold=True, text_sample=text)
+            tw, th = measure_text_with_emojis(text, font, font_size)
+
+        tx = (canvas_w - tw) // 2
+        ty = 1565 if layout_mode == "square_black" else 400
+        pad_x, pad_y = 26, 12
+
+        draw.rounded_rectangle(
+            (tx - pad_x, ty - pad_y, tx + tw + pad_x, ty + th + pad_y),
+            radius=18,
+            fill=(18, 22, 32, 210),
+            outline=preset.get("top_banner_border", "#FFD700"),
+            width=2
+        )
+        draw_text_with_emojis(
+            base_image=img,
+            start_x=tx,
+            start_y=ty,
+            text=text,
+            text_font=font,
+            font_size=font_size,
+            text_color="#FFFFFF"
+        )
+        img.save(output_path, "PNG")
+
+    def _split_hook_two_lines(self, hook_text: str) -> tuple:
+        """Split hook headline into 2 balanced lines for yellow/white two-tone display."""
+        words = hook_text.strip().split()
+        if len(words) <= 2:
+            return hook_text.strip(), ""
+        mid = len(words) // 2
+        # Prefer splitting so line1 & line2 have balanced character lengths
+        best_idx = mid
+        best_diff = 9999
+        for i in range(1, len(words)):
+            l1 = " ".join(words[:i])
+            l2 = " ".join(words[i:])
+            diff = abs(len(l1) - len(l2))
+            if diff < best_diff:
+                best_diff = diff
+                best_idx = i
+        return " ".join(words[:best_idx]), " ".join(words[best_idx:])
+
     def _create_top_hook_card(
         self,
         output_path: str,
         hook_text: str,
         badge_text: str,
         preset: Dict[str, Any],
-        watermark_text: str = "✨ @inspirewithsai"
+        watermark_text: str = "@INSPIREWITHSAI",
+        layout_mode: str = "square_black",
+        english_font: str = "arial_black"
     ):
         card_w, card_h = 1080, 1920
         img = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
 
-        box_w, box_h = 880, 150
-        box_x = (card_w - box_w) // 2
-        box_y = 200
+        # Reference Reels Style: Bold 2-line hook text directly on black top bar (no box/border)
+        # Line 1 in highlight color (yellow), Line 2 in crisp white
+        line1, line2 = self._split_hook_two_lines(hook_text)
+        hook_font_size = 62
+        hook_font = get_system_font(size=hook_font_size, bold=True, text_sample=hook_text)
 
-        # Rounded Container Box
-        draw.rounded_rectangle(
-            (box_x, box_y, box_x + box_w, box_y + box_h),
-            radius=24,
-            fill=preset.get("top_banner_bg", "#090B0F"),
-            outline=preset["top_banner_border"],
-            width=3
-        )
+        #Shrink font slightly if either line exceeds 960px
+        for test_sz in (62, 54, 48, 42):
+            hook_font = get_system_font(size=test_sz, bold=True, text_sample=hook_text)
+            w1, _ = measure_text_with_emojis(line1, hook_font, test_sz) if line1 else (0, 0)
+            w2, _ = measure_text_with_emojis(line2, hook_font, test_sz) if line2 else (0, 0)
+            hook_font_size = test_sz
+            if max(w1, w2) <= 960:
+                break
 
-        # Badge Pill
-        badge_font = get_system_font(size=24, bold=True, text_sample=badge_text)
-        b_w, b_h = measure_text_with_emojis(badge_text, badge_font, 24)
-        pill_w = b_w + 32
-        pill_h = 42
-        pill_x = (card_w - pill_w) // 2
-        pill_y = box_y - 21
-
-        draw.rounded_rectangle(
-            (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
-            radius=20,
-            fill=preset["badge_bg"]
-        )
-        draw_text_with_emojis(
-            base_image=img,
-            start_x=pill_x + 16,
-            start_y=pill_y + 8,
-            text=badge_text,
-            text_font=badge_font,
-            font_size=24,
-            text_color=preset["badge_text"]
-        )
-
-        # Hook Title
-        hook_font = get_system_font(size=40, bold=True, text_sample=hook_text)
-        h_w, h_h = measure_text_with_emojis(hook_text, hook_font, 40)
-        h_x = (card_w - h_w) // 2
-        h_y = box_y + (box_h - h_h) // 2 + 10
-
-        draw_text_with_emojis(
-            base_image=img,
-            start_x=h_x,
-            start_y=h_y,
-            text=hook_text,
-            text_font=hook_font,
-            font_size=40,
-            text_color=preset["highlight_color"],
-            stroke_color="#000000",
-            stroke_width=2
-        )
-
-        # Channel Watermark (Bottom Middle) - Request 6
-        if watermark_text:
-            wm_font = get_system_font(size=26, bold=True, text_sample=watermark_text)
-            wm_w, wm_h = measure_text_with_emojis(watermark_text, wm_font, 26)
-            wm_x = (card_w - wm_w) // 2
-            wm_y = 1750
-
-            pill_pad_x, pill_pad_y = 20, 8
-            draw.rounded_rectangle(
-                (wm_x - pill_pad_x, wm_y - pill_pad_y, wm_x + wm_w + pill_pad_x, wm_y + wm_h + pill_pad_y),
-                radius=16,
-                fill=(10, 14, 22, 180),
-                outline=preset.get("top_banner_border", "#FFD700"),
-                width=1
+        line_gap = hook_font_size + 22
+        if line2:
+            start_y = 145
+            w1, _ = measure_text_with_emojis(line1, hook_font, hook_font_size)
+            draw_text_with_emojis(
+                base_image=img,
+                start_x=(card_w - w1) // 2,
+                start_y=start_y,
+                text=line1,
+                text_font=hook_font,
+                font_size=hook_font_size,
+                text_color=preset["highlight_color"],
+                stroke_color="#000000",
+                stroke_width=3
             )
+            w2, _ = measure_text_with_emojis(line2, hook_font, hook_font_size)
+            draw_text_with_emojis(
+                base_image=img,
+                start_x=(card_w - w2) // 2,
+                start_y=start_y + line_gap,
+                text=line2,
+                text_font=hook_font,
+                font_size=hook_font_size,
+                text_color="#FFFFFF",
+                stroke_color="#000000",
+                stroke_width=3
+            )
+            after_hook_y = start_y + line_gap * 2 + 12
+        else:
+            start_y = 190
+            w1, _ = measure_text_with_emojis(line1, hook_font, hook_font_size)
+            draw_text_with_emojis(
+                base_image=img,
+                start_x=(card_w - w1) // 2,
+                start_y=start_y,
+                text=line1,
+                text_font=hook_font,
+                font_size=hook_font_size,
+                text_color=preset["highlight_color"],
+                stroke_color="#000000",
+                stroke_width=3
+            )
+            after_hook_y = start_y + line_gap + 16
+
+        # Source attribution line right below the hook (e.g., "source: @ChannelName")
+        if badge_text and badge_text.strip():
+            src_text = badge_text.strip()
+            src_font = get_system_font(size=28, bold=True, text_sample=src_text)
+            sw, _ = measure_text_with_emojis(src_text, src_font, 28)
+            src_y = min(385, max(after_hook_y, 355)) if layout_mode == "square_black" else after_hook_y
+            draw_text_with_emojis(
+                base_image=img,
+                start_x=(card_w - sw) // 2,
+                start_y=src_y,
+                text=src_text,
+                text_font=src_font,
+                font_size=28,
+                text_color="#FFFFFF",
+                stroke_color="#000000",
+                stroke_width=2
+            )
+
+        # Channel Watermark (Bottom Middle inside video edge, clean text with stroke, no pill box)
+        if watermark_text:
+            wm_font = get_system_font(size=30, bold=True, text_sample=watermark_text)
+            wm_w, wm_h = measure_text_with_emojis(watermark_text, wm_font, 30)
+            wm_x = (card_w - wm_w) // 2
+            wm_y = 1365 if layout_mode == "square_black" else 1740
+
             draw_text_with_emojis(
                 base_image=img,
                 start_x=wm_x,
                 start_y=wm_y,
                 text=watermark_text,
                 text_font=wm_font,
-                font_size=26,
-                text_color="#FFFFFF"
+                font_size=30,
+                text_color=preset["highlight_color"],
+                stroke_color="#000000",
+                stroke_width=2
             )
 
         img.save(output_path, "PNG")
@@ -847,13 +1020,16 @@ class VideoRenderer:
         output_path: str,
         text: str,
         preset: Dict[str, Any],
-        active_word_index: int = 0
+        active_word_index: int = 0,
+        layout_mode: str = "square_black",
+        emphasis_tokens: Optional[set] = None,
+        english_font: str = "arial_black"
     ):
         canvas_w, canvas_h = 1080, 1920
         img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 
-        font_size = 54
-        font = get_system_font(size=font_size, bold=True, text_sample=text)
+        font_size = 60
+        font = get_system_font(size=font_size, bold=True, text_sample=text, english_font=english_font)
         words = text.split()
         if not words:
             img.save(output_path, "PNG")
@@ -864,7 +1040,7 @@ class VideoRenderer:
         for w in words:
             test_line = " ".join(cur_line + [w])
             lw, _ = measure_text_with_emojis(test_line, font, font_size)
-            if lw > 820 and cur_line:
+            if lw > 860 and cur_line:
                 lines.append(cur_line)
                 cur_line = [w]
             else:
@@ -874,7 +1050,9 @@ class VideoRenderer:
 
         line_h = font_size + 24
         total_text_h = len(lines) * line_h
-        base_y = int(canvas_h * 0.76) - (total_text_h // 2)
+        # Reference style: subtitles sit in the lower-middle of the square video (~54% Y)
+        y_ratio = 0.54 if layout_mode == "square_black" else 0.76
+        base_y = int(canvas_h * y_ratio) - (total_text_h // 2)
 
         w_global_idx = 0
 
@@ -884,23 +1062,23 @@ class VideoRenderer:
             lx = (canvas_w - lw) // 2
             ly = base_y + (l_idx * line_h)
 
-            # Request 4: Clean modern text ONLY without rectangular background box and thick borders
             word_x = lx
             for w in line_words:
-                is_active = (w_global_idx == active_word_index)
+                clean_w = w.lower().strip(".,!?\"'")
+                is_emp = bool(emphasis_tokens and clean_w in emphasis_tokens)
+                is_active = (w_global_idx == active_word_index) or is_emp
                 color = preset["highlight_color"] if is_active else preset["text_color"]
 
-                # Soft drop shadow for legibility over bright video frames
+                # Soft drop shadow + crisp black outline for legibility without box background
                 draw_text_with_emojis(
                     base_image=img,
-                    start_x=word_x + 2,
-                    start_y=ly + 2,
+                    start_x=word_x + 3,
+                    start_y=ly + 3,
                     text=w,
                     text_font=font,
                     font_size=font_size,
                     text_color="#000000"
                 )
-                # Main text
                 draw_text_with_emojis(
                     base_image=img,
                     start_x=word_x,
@@ -908,7 +1086,9 @@ class VideoRenderer:
                     text=w,
                     text_font=font,
                     font_size=font_size,
-                    text_color=color
+                    text_color=color,
+                    stroke_color="#000000",
+                    stroke_width=3
                 )
                 ww, _ = measure_text_with_emojis(w + " ", font, font_size)
                 word_x += ww

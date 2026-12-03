@@ -62,20 +62,121 @@ HOOK_STARTERS_MAP = {
 }
 
 
-class GeminiClipItem(BaseModel):
-    title: str = Field(description="Catchy title for the 30-40s short clip")
-    start_time: float = Field(description="Start time of the clip in seconds relative to the full video")
-    end_time: float = Field(description="End time of the clip in seconds relative to the full video")
-    virality_score: Optional[int] = Field(default=None, ge=0, le=100, description="Overall virality score 0-100")
-    retention_score: Optional[int] = Field(default=None, ge=0, le=100, description="Expected retention flow score 0-100")
-    info_density_score: Optional[int] = Field(default=None, ge=0, le=100, description="Information density score 0-100")
-    hook_strength: Optional[int] = Field(default=None, ge=0, le=100, description="Hook strength score 0-100")
-    hook_reason: Optional[str] = Field(default=None, description="Why this hook works based on content")
-    value_takeaway: Optional[str] = Field(default=None, description="Key inspirational value takeaway for viewer")
-    top_banner_text: Optional[str] = Field(default=None, description="Punchy upper banner text with emoji")
-    badge_text: Optional[str] = Field(default=None, description="Sub-badge chip text")
-    callout_text: Optional[str] = Field(default=None, description="Call-to-action text")
+PROMPT_FILE_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts", "clip_selector_system_prompt.md")
+)
+
+
+def load_prompt_templates() -> Tuple[str, str]:
+    """Load system instruction and user message template from app/prompts/clip_selector_system_prompt.md."""
+    default_sys = (
+        "You are a senior Shorts editor and retention analyst for inspirational, self-improvement and storytelling content. "
+        "Select self-contained 30-40s clips using start_segment_id and end_segment_id."
+    )
+    default_user = (
+        "VIDEO TITLE: {{VIDEO_TITLE}}\n"
+        "CHANNEL: {{CHANNEL_NAME}}\n"
+        "TRANSCRIPT LANGUAGE: {{TRANSCRIPT_LANGUAGE}}\n"
+        "COPY LANGUAGE: {{COPY_LANGUAGE}}\n\n"
+        "TRANSCRIPT:\n{{TRANSCRIPT}}"
+    )
+    if not os.path.exists(PROMPT_FILE_PATH):
+        return default_sys, default_user
+
+    try:
+        with open(PROMPT_FILE_PATH, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        sys_match = re.search(
+            r"## SYSTEM INSTRUCTION[^\n]*\n(.*?)\n## END OF SYSTEM INSTRUCTION",
+            content,
+            re.DOTALL
+        )
+        sys_inst = sys_match.group(1).strip() if sys_match else default_sys
+
+        user_match = re.search(
+            r"## USER MESSAGE TEMPLATE.*?```\s*\n(.*?)\n```",
+            content,
+            re.DOTALL
+        )
+        user_tpl = user_match.group(1).strip() if user_match else default_user
+        return sys_inst, user_tpl
+    except Exception as e:
+        print(f"[RetentionAnalyzer] Failed to load prompt template: {e}")
+        return default_sys, default_user
+
+
+class OnScreenTextItem(BaseModel):
+    segment_id: int
+    text: str
+
+
+class BRollItem(BaseModel):
+    segment_id: int
+    idea: str
+
+
+class EditNoteItem(BaseModel):
+    segment_id: int
+    note: str
+
+
+class ContentRisk(BaseModel):
+    level: str = Field(description="low, medium, or high")
+    reason: str = ""
+
+
+class ClipScores(BaseModel):
+    hook_strength: int = Field(ge=0, le=20)
+    story_arc: int = Field(ge=0, le=25)
+    standalone_clarity: int = Field(ge=0, le=15)
+    relatability: int = Field(ge=0, le=15)
+    share_comment_potential: int = Field(ge=0, le=10)
+    replay_value: int = Field(ge=0, le=10)
+    title_thumbnail_potential: int = Field(ge=0, le=5)
+
+
+class GeminiSelectedClip(BaseModel):
+    clip_id: Optional[str] = Field(default=None)
+    rank: Optional[int] = Field(default=None)
+    start_segment_id: int = Field(description="First segment ID of the clip")
+    end_segment_id: int = Field(description="Last segment ID of the clip")
+    start_time_seconds: Optional[float] = Field(default=None)
+    end_time_seconds: Optional[float] = Field(default=None)
+    duration_seconds: Optional[float] = Field(default=None)
+    asr_risk: bool = Field(default=False)
+    scores: ClipScores
+    total_score: int = Field(ge=0, le=100)
+    hook_text: str = Field(description="Punchy hook headline (<=10 words) with emoji")
+    on_screen_text: List[OnScreenTextItem] = Field(default_factory=list)
+    emphasis_words: List[str] = Field(default_factory=list)
+    thumbnail_text: str = Field(default="")
+    title_options: List[str] = Field(default_factory=list)
+    description: str = Field(default="")
+    hashtags: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    pinned_comment: str = Field(default="")
+    target_audience: str = Field(default="")
+    share_reason: str = Field(default="")
+    replay_line_segment_id: Optional[int] = Field(default=None)
+    broll: List[BRollItem] = Field(default_factory=list)
+    music_mood: str = Field(default="")
+    edit_notes: List[EditNoteItem] = Field(default_factory=list)
+    verify_before_publishing: bool = Field(default=False)
+    verify_reason: str = Field(default="")
+    content_risk: Optional[ContentRisk] = Field(default=None)
     style_preset: Optional[str] = Field(default="inspire_gold", description="Visual preset: inspire_gold, crimson_energy, emerald_growth, royal_purple, neon_cyan")
+
+
+class GeminiClipSelectorResponse(BaseModel):
+    video_title: Optional[str] = Field(default=None)
+    channel_name: Optional[str] = Field(default=None)
+    transcript_language: Optional[str] = Field(default=None)
+    copy_language: Optional[str] = Field(default=None)
+    best_clip_to_upload_first: Optional[str] = Field(default=None)
+    upload_order: List[str] = Field(default_factory=list)
+    coverage_note: Optional[str] = Field(default=None)
+    clips: List[GeminiSelectedClip] = Field(default_factory=list)
 
 
 def slice_and_rebase(
@@ -203,7 +304,8 @@ class RetentionAnalyzer:
         video_description: str = "",
         video_id: str = "",
         target_max_duration: float = 38.0,
-        caption_mode: str = "native"
+        caption_mode: str = "native",
+        channel_name: str = ""
     ) -> List[Dict[str, Any]]:
         max_dur = min(40.0, max(25.0, target_max_duration))
 
@@ -222,7 +324,8 @@ class RetentionAnalyzer:
                     video_title=video_title,
                     video_description=video_description,
                     max_duration=max_dur,
-                    caption_mode=caption_mode
+                    caption_mode=caption_mode,
+                    channel_name=channel_name
                 )
                 if ai_clips:
                     clips = ai_clips
@@ -250,8 +353,13 @@ class RetentionAnalyzer:
         transcript_segments: List[Dict[str, Any]],
         max_duration: float
     ) -> str:
+        engine_tag = "heuristic"
+        if self.api_key:
+            prompt_mtime = str(int(os.path.getmtime(PROMPT_FILE_PATH))) if os.path.exists(PROMPT_FILE_PATH) else "0"
+            model_tag = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            engine_tag = f"gemini_{model_tag}_{prompt_mtime}"
         sample_subs = "".join([s.get("text", "") for s in transcript_segments[:100]])
-        hash_seed = f"{video_id}_{video_duration}_{video_title}_{len(transcript_segments)}_{sample_subs}_{max_duration}"
+        hash_seed = f"{engine_tag}_{video_id}_{video_duration}_{video_title}_{len(transcript_segments)}_{sample_subs}_{max_duration}"
         content_hash = hashlib.sha256(hash_seed.encode("utf-8")).hexdigest()[:12]
         sanitized_id = re.sub(r"[^a-zA-Z0-9_-]", "_", video_id) if video_id else "clip"
         return os.path.join(self.cache_dir, f"analysis_{sanitized_id}_{content_hash}.json")
@@ -270,6 +378,10 @@ class RetentionAnalyzer:
                 with open(cache_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, list) and len(data) > 0:
+                        if self.api_key and all(c.get("source") == "heuristic" for c in data):
+                            return None
+                        if any(float(c.get("duration") or 0.0) > 58.0 for c in data):
+                            return None
                         lang = self._detect_dominant_lang(transcript_segments, video_title)
                         for idx, clip in enumerate(data):
                             banner = clip.get("top_banner_text", "")
@@ -490,6 +602,10 @@ class RetentionAnalyzer:
             optimized_subs = optimize_subtitle_segments_for_shorts(raw_subs, caption_mode=caption_mode, lang=lang)
             clip_text = " ".join([s.get("text", "") for s in raw_subs])
             hook_data = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
+            if self.api_key and clip_text.strip():
+                ai_hook = self.generate_hook_with_gemini(clip_text, video_title=video_title, lang=lang)
+                if ai_hook:
+                    hook_data["top_hook"] = ai_hook
 
             actual_dur = round(c_end - c_start, 2)
             clips.append({
@@ -514,6 +630,163 @@ class RetentionAnalyzer:
 
         return clips
 
+    def generate_hook_with_gemini(
+        self,
+        clip_text: str,
+        video_title: str = "",
+        lang: str = "te"
+    ) -> Optional[str]:
+        """Generate a 100% transcript-relevant 4-8 word hook headline using Gemini."""
+        if not self.api_key or not clip_text or not clip_text.strip():
+            return None
+        try:
+            from google import genai
+            from google.genai import types
+
+            model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            client = genai.Client(api_key=self.api_key)
+            lang_label = {"te": "Telugu", "ta": "Tamil", "en": "English"}.get(lang, "Telugu")
+            prompt = (
+                f"Write ONE punchy, emotionally engaging YouTube Shorts top hook headline (4 to 8 words max, plus 1 relevant emoji at the end) "
+                f"in {lang_label} language.\n"
+                f"CRITICAL: It MUST be 100% specific to what the speaker is talking about in this exact clip transcript below. "
+                f"Never use generic phrases like 'లైఫ్ లెసన్', '99% మందికి తెలియని నిజం', or 'వైరల్ ఇన్‌సైట్'.\n"
+                f"Return ONLY the headline text, nothing else.\n\n"
+                f"VIDEO TITLE: {video_title}\n"
+                f"CLIP TRANSCRIPT:\n{clip_text[:2000]}"
+            )
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.3)
+            )
+            hook = (resp.text or "").strip().strip('"').strip("'")
+            if hook and len(hook) <= 90:
+                return hook
+        except Exception as e:
+            print(f"[RetentionAnalyzer] generate_hook_with_gemini error: {e}")
+        return None
+
+    def translate_subtitles_to_telugu_with_gemini(
+        self,
+        subtitles: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Translate English/Tanglish subtitle lines into natural concise Telugu script."""
+        if not self.api_key or not subtitles:
+            return subtitles
+        try:
+            from google import genai
+            from google.genai import types
+
+            model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            client = genai.Client(api_key=self.api_key)
+
+            lines = [str(s.get("text", "")).strip() for s in subtitles]
+            numbered = "\n".join([f"{i}: {t}" for i, t in enumerate(lines)])
+            prompt = (
+                "Translate each numbered subtitle line below into natural, conversational Telugu script "
+                "(short and crisp for mobile Shorts captions). Preserve the exact count and order of lines.\n"
+                "Return a JSON array of strings with the exact same length as the input.\n\n"
+                f"{numbered}"
+            )
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=list[str],
+                    temperature=0.2
+                )
+            )
+            translated = json.loads(resp.text or "[]")
+            if isinstance(translated, list) and len(translated) == len(subtitles):
+                out = []
+                for s, t_txt in zip(subtitles, translated):
+                    ns = dict(s)
+                    clean_t = str(t_txt or "").strip() or s.get("text", "")
+                    ns["text"] = clean_t
+                    ns["words"] = clean_t.split()
+                    out.append(ns)
+                return out
+        except Exception as e:
+            print(f"[RetentionAnalyzer] translate_subtitles_to_telugu_with_gemini error: {e}")
+        return subtitles
+
+    def transcribe_clip_audio_with_gemini(
+        self,
+        audio_path: str,
+        clip_duration: float
+    ) -> List[Dict[str, Any]]:
+        """Transcribe clip audio directly via Gemini multimodal for accurate Telugu + English voice-synced captions."""
+        if not self.api_key or not audio_path or not os.path.exists(audio_path):
+            return []
+        try:
+            from google import genai
+            from google.genai import types
+            from pydantic import BaseModel
+
+            class _AudioSeg(BaseModel):
+                start: float
+                end: float
+                text: str
+
+            with open(audio_path, "rb") as af:
+                audio_bytes = af.read()
+            if not audio_bytes:
+                return []
+
+            ext = os.path.splitext(audio_path)[1].lower()
+            mime = "audio/wav" if ext == ".wav" else "audio/mp3"
+            model_name = os.getenv("GEMINI_AUDIO_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            client = genai.Client(api_key=self.api_key)
+
+            prompt = (
+                f"Listen carefully to this {clip_duration:.1f}-second audio clip and transcribe EVERY spoken phrase "
+                f"with accurate start and end timestamps in seconds (from 0.0 to {clip_duration:.2f}).\n"
+                "CRITICAL LANGUAGE RULES:\n"
+                "- Write Telugu speech in native Telugu script (తెలుగు).\n"
+                "- Write English speech in English.\n"
+                "- For mixed Telugu + English (code-switching), keep Telugu words in Telugu script and English words in English.\n"
+                "- Do NOT translate Telugu to English or English to Telugu.\n"
+                "- Keep each segment short (2 to 6 words) so captions sync tightly with the speaker's voice.\n"
+                "Return a JSON array of objects with start, end, and text."
+            )
+
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime),
+                    prompt,
+                ],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=list[_AudioSeg],
+                    temperature=0.1,
+                ),
+            )
+            raw_list = json.loads(resp.text or "[]")
+            out: List[Dict[str, Any]] = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                txt = str(item.get("text", "")).strip()
+                if not txt:
+                    continue
+                s = max(0.0, min(clip_duration, float(item.get("start", 0.0))))
+                e = max(s + 0.2, min(clip_duration, float(item.get("end", s + 1.0))))
+                out.append({
+                    "start": round(s, 2),
+                    "end": round(e, 2),
+                    "duration": round(e - s, 2),
+                    "text": txt,
+                    "words": txt.split(),
+                })
+            out.sort(key=lambda x: x["start"])
+            return out
+        except Exception as e:
+            print(f"[RetentionAnalyzer] transcribe_clip_audio_with_gemini error: {e}")
+            return []
+
     def _analyze_with_gemini(
         self,
         video_duration: float,
@@ -521,35 +794,72 @@ class RetentionAnalyzer:
         video_title: str,
         video_description: str,
         max_duration: float,
-        caption_mode: str = "native"
+        caption_mode: str = "native",
+        channel_name: str = ""
     ) -> List[Dict[str, Any]]:
         from google import genai
         from google.genai import types
 
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         max_gemini_calls = int(os.getenv("MAX_GEMINI_CALLS", "12"))
         client = genai.Client(api_key=self.api_key)
 
         lang = self._detect_dominant_lang(transcript_segments, video_title)
+        lang_label = {"te": "Telugu", "ta": "Tamil", "en": "English"}.get(lang, "Telugu")
+        copy_lang = lang_label
 
-        # Format full transcript lines
-        formatted_lines = [
-            f"[{s.get('start', 0):.1f}s - {s.get('end', 0):.1f}s]: {s.get('text', '')}"
-            for s in transcript_segments
-        ]
+        min_sec = 25 if max_duration < 35 else 30
+        max_sec = int(round(max_duration))
+        ideal_min = min(31, max_sec - 4)
+        ideal_max = min(36, max_sec)
+
+        sys_tpl, user_tpl = load_prompt_templates()
+
+        def fill_vars(tpl: str, extra: Optional[Dict[str, str]] = None) -> str:
+            replacements = {
+                "{{MIN_SECONDS}}": str(min_sec),
+                "{{MAX_SECONDS}}": str(max_sec),
+                "{{IDEAL_MIN}}": str(ideal_min),
+                "{{IDEAL_MAX}}": str(ideal_max),
+                "{{MIN_CLIPS}}": "5",
+                "{{MAX_CLIPS}}": "8",
+                "{{COPY_LANGUAGE}}": copy_lang,
+                "{{VIDEO_TITLE}}": video_title or "Untitled Video",
+                "{{CHANNEL_NAME}}": channel_name or "Unknown",
+                "{{TRANSCRIPT_LANGUAGE}}": lang_label,
+            }
+            if extra:
+                replacements.update(extra)
+            out = tpl
+            for k, v in replacements.items():
+                out = out.replace(k, v)
+            return out
+
+        system_instruction = fill_vars(sys_tpl)
+
+        # Build segment ID map: [#ID | start-end] text
+        seg_map: Dict[int, Dict[str, Any]] = {}
+        formatted_lines: List[str] = []
+        for idx, s in enumerate(transcript_segments, start=1):
+            seg_map[idx] = s
+            st = float(s.get("start", 0.0))
+            en = float(s.get("end", st + 1.0))
+            tx = str(s.get("text", "")).strip()
+            formatted_lines.append(f"[#{idx} | {st:.2f}-{en:.2f}] {tx}")
+
         full_transcript_str = "\n".join(formatted_lines)
 
-        # B3 Windowing: If total text > 120,000 chars, split into ~8 min (480s) windows with 30s overlap
+        # Windowing: If total text > 120,000 chars, split into ~12 min (720s) windows with 45s overlap
         windows: List[Tuple[float, float, str]] = []
         if len(full_transcript_str) > 120000:
-            window_len = 480.0
-            overlap = 30.0
+            window_len = 720.0
+            overlap = 45.0
             w_start = 0.0
             while w_start < video_duration and len(windows) < max_gemini_calls:
                 w_end = min(video_duration, w_start + window_len)
                 w_lines = [
-                    f"[{s.get('start', 0):.1f}s - {s.get('end', 0):.1f}s]: {s.get('text', '')}"
-                    for s in transcript_segments
+                    formatted_lines[idx - 1]
+                    for idx, s in seg_map.items()
                     if float(s.get("start", 0)) >= w_start and float(s.get("start", 0)) < w_end
                 ]
                 if w_lines:
@@ -561,38 +871,25 @@ class RetentionAnalyzer:
         raw_items: List[Dict[str, Any]] = []
 
         config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_schema=list[GeminiClipItem],
+            response_schema=GeminiClipSelectorResponse,
             temperature=0.3
         )
 
         for w_start, w_end, w_transcript in windows:
-            prompt = f"""
-Act as an elite YouTube Shorts Producer for the channel @inspirewithsai (Inspiring, motivational, mindset, life wisdom, success lessons, personal growth).
-Analyze this video transcript segment ({w_start:.0f}s to {w_end:.0f}s) and identify the TOP 2-4 self-contained inspiring viral moments strictly 30.0 to {max_duration:.0f} seconds long.
-VIDEO TITLE: {video_title}
-DESCRIPTION: {video_description}
-
-TRANSCRIPT:
-{w_transcript}
-
-Rules:
-1. Clip duration (end_time - start_time) MUST be strictly between 25.0 and {max_duration:.1f} seconds.
-2. Select inspiring moments with strong curiosity hooks, clear narrative arc, life lessons, and satisfying emotional or intellectual payoff.
-3. Top banner hook text must be unique, impactful, and directly relatable to the transcript of that clip. NEVER output generic phrases like "వైరల్ ఇన్‌సైట్".
-4. Choose an appropriate style_preset (inspire_gold, crimson_energy, emerald_growth, royal_purple, neon_cyan).
-5. Accurate verbatim start_time and end_time matching the transcript.
-6. Output structured JSON adhering to the provided schema. Do not generate subtitles; timestamps will be sliced locally.
-"""
+            user_prompt = fill_vars(user_tpl, {"{{TRANSCRIPT}}": w_transcript})
             try:
                 response = client.models.generate_content(
                     model=model_name,
-                    contents=prompt,
+                    contents=user_prompt,
                     config=config
                 )
                 if response.text:
                     parsed = json.loads(response.text)
-                    if isinstance(parsed, list):
+                    if isinstance(parsed, dict) and isinstance(parsed.get("clips"), list):
+                        raw_items.extend(parsed["clips"])
+                    elif isinstance(parsed, list):
                         raw_items.extend(parsed)
             except Exception as e:
                 print(f"Gemini call failed for window {w_start}-{w_end}: {e}")
@@ -600,34 +897,88 @@ Rules:
         if not raw_items:
             return []
 
-        # Deduplicate & filter candidate clips
+        return self.format_gemini_items(
+            raw_items=raw_items,
+            transcript_segments=transcript_segments,
+            seg_map=seg_map,
+            video_duration=video_duration,
+            video_title=video_title,
+            channel_name=channel_name,
+            max_duration=max_duration,
+            caption_mode=caption_mode,
+            lang=lang
+        )
+
+    def format_gemini_items(
+        self,
+        raw_items: List[Dict[str, Any]],
+        transcript_segments: List[Dict[str, Any]],
+        seg_map: Optional[Dict[int, Dict[str, Any]]] = None,
+        video_duration: float = 0.0,
+        video_title: str = "",
+        channel_name: str = "",
+        max_duration: float = 40.0,
+        caption_mode: str = "native",
+        lang: str = "te"
+    ) -> List[Dict[str, Any]]:
+        if seg_map is None:
+            seg_map = {idx: s for idx, s in enumerate(transcript_segments, start=1)}
+
         valid_candidates = []
+        max_seg_id = len(transcript_segments)
         for item in raw_items:
             try:
-                start = float(item.get("start_time", 0.0))
-                end = float(item.get("end_time", start + 34.0))
+                if item.get("start_time_seconds") is not None and item.get("end_time_seconds") is not None:
+                    start = float(item["start_time_seconds"])
+                    end = float(item["end_time_seconds"])
+                else:
+                    s_id = int(item.get("start_segment_id", 0))
+                    e_id = int(item.get("end_segment_id", 0))
+                    if s_id >= 1 and e_id >= s_id and s_id <= max_seg_id and max_seg_id > 0:
+                        e_id = min(e_id, max_seg_id)
+                        start = float(seg_map[s_id].get("start", 0.0))
+                        end = float(seg_map[e_id].get("end", start + 34.0))
+                    else:
+                        start = float(item.get("start_time", 0.0))
+                        end = float(item.get("end_time", start + 34.0))
             except (ValueError, TypeError):
                 continue
 
-            # Discard clips shorter than 15s or invalid
             if (end - start) < 15.0 or start >= end:
                 continue
 
-            # Clamp to video bounds
-            start = max(0.0, min(start, video_duration))
-            end = max(start + 15.0, min(end, video_duration))
+            if video_duration > 0:
+                start = max(0.0, min(start, video_duration))
+                end = max(start + 15.0, min(end, video_duration))
 
-            v_score = item.get("virality_score")
-            v_score = int(v_score) if v_score is not None else 85
+            scores_obj = item.get("scores") if isinstance(item.get("scores"), dict) else item
+            hook_s = int(scores_obj.get("hook_strength") or 14)
+            arc_s = int(scores_obj.get("story_arc") or 18)
+            clar_s = int(scores_obj.get("standalone_clarity") or 11)
+            rel_s = int(scores_obj.get("relatability") or 11)
+            share_s = int(scores_obj.get("share_comment_potential") or 7)
+            rep_s = int(scores_obj.get("replay_value") or 7)
+            thumb_s = int(scores_obj.get("title_thumbnail_potential") or 4)
+            if item.get("total_score") is not None:
+                total_score = min(100, max(0, int(item["total_score"])))
+            else:
+                total_score = min(100, max(0, hook_s + arc_s + clar_s + rel_s + share_s + rep_s + thumb_s))
+                if item.get("asr_risk"):
+                    total_score = max(0, total_score - 10)
 
+            rank_val = int(item.get("rank") or 999)
             valid_candidates.append({
                 "item": item,
                 "start": start,
                 "end": end,
-                "virality": v_score
+                "virality": total_score,
+                "rank": rank_val,
+                "hook_pct": min(100, round((hook_s / 20.0) * 100)),
+                "retention_pct": min(100, round(((arc_s + rep_s) / 35.0) * 100)),
+                "info_pct": min(100, round(((clar_s + rel_s) / 30.0) * 100)),
             })
 
-        valid_candidates.sort(key=lambda x: x["virality"], reverse=True)
+        valid_candidates.sort(key=lambda x: (x["rank"], -x["virality"]))
 
         selected_candidates = []
         for cand in valid_candidates:
@@ -635,63 +986,114 @@ Rules:
             for s in selected_candidates:
                 if not (cand["end"] <= s["start"] or cand["start"] >= s["end"]):
                     overlap_dur = min(cand["end"], s["end"]) - max(cand["start"], s["start"])
-                    if overlap_dur > 10.0:
+                    if overlap_dur > 5.0:
                         overlaps = True
                         break
             if not overlaps:
                 selected_candidates.append(cand)
-            if len(selected_candidates) >= 5:
+            if len(selected_candidates) >= 8:
                 break
 
         formatted_clips: List[Dict[str, Any]] = []
         for idx, cand in enumerate(selected_candidates):
             item = cand["item"]
-            raw_subs, snapped_s, snapped_e = slice_and_rebase(
-                transcript_segments,
-                cand["start"],
-                cand["end"],
-                max_duration=max_duration,
-                video_duration=video_duration
-            )
+            if transcript_segments:
+                raw_subs, snapped_s, snapped_e = slice_and_rebase(
+                    transcript_segments,
+                    cand["start"],
+                    cand["end"],
+                    max_duration=max_duration,
+                    video_duration=video_duration or None
+                )
+            else:
+                raw_subs = []
+                snapped_s = round(cand["start"], 2)
+                snapped_e = round(min(cand["end"], cand["start"] + max_duration), 2)
 
-            # Re-verify clip duration after snapping
+            if (snapped_e - snapped_s) > 58.0:
+                snapped_e = round(snapped_s + min(40.0, max_duration), 2)
+                raw_subs = [s for s in raw_subs if float(s.get("start", 0.0)) < (snapped_e - snapped_s)]
+
             clip_dur = round(snapped_e - snapped_s, 2)
             if clip_dur < 15.0:
                 continue
+
+            if not raw_subs and item.get("transcript_excerpt"):
+                raw_subs = [{
+                    "start": 0.0,
+                    "end": clip_dur,
+                    "text": item["transcript_excerpt"]
+                }]
 
             optimized_subs = optimize_subtitle_segments_for_shorts(raw_subs, caption_mode=caption_mode, lang=lang)
             clip_text = " ".join([s.get("text", "") for s in raw_subs])
             hook_fallback = generate_onscreen_hook_text(video_title, text_content=clip_text, lang=lang, clip_index=idx)
 
-            top_banner = item.get("top_banner_text") or ""
-            if not top_banner or "వైరల్ ఇన్‌సైట్" in top_banner or "వైరల్ ఇన్సైట్" in top_banner or "VIRAL INSIGHT" in top_banner:
+            top_banner = (item.get("hook_text") or item.get("top_banner_text") or "").strip()
+            if not top_banner or "వైరల్ ఇన్‌సైట్" in top_banner or "VIRAL INSIGHT" in top_banner:
                 top_banner = hook_fallback["top_hook"]
 
-            badge_text = item.get("badge_text") or ""
-            if not badge_text:
-                badge_text = hook_fallback["badge_text"]
+            titles = item.get("title_options") or []
+            clip_title = titles[0] if titles else (item.get("title") or f"Clip #{idx + 1}: {top_banner}")
+            badge_text = f"source: @{channel_name}" if channel_name and channel_name != "Unknown" else hook_fallback["badge_text"]
 
-            callout_text = item.get("callout_text") or ""
-            if not callout_text:
-                callout_text = hook_fallback["callout_text"]
+            # Map on_screen_text segment IDs to clip-relative start/end timestamps
+            ost_list = []
+            raw_ost = item.get("on_screen_text") or []
+            for o_idx, ost in enumerate(raw_ost):
+                if not isinstance(ost, dict) or not ost.get("text"):
+                    continue
+                seg_id = ost.get("segment_id")
+                if seg_id and seg_id in seg_map:
+                    o_s = max(0.0, round(float(seg_map[seg_id].get("start", snapped_s)) - snapped_s, 2))
+                    o_e = min(clip_dur, round(float(seg_map[seg_id].get("end", snapped_s + 4.0)) - snapped_s, 2))
+                else:
+                    slot = clip_dur / max(1, len(raw_ost))
+                    o_s = round(o_idx * slot, 2)
+                    o_e = round((o_idx + 1) * slot, 2)
+                if o_e <= o_s:
+                    o_e = min(clip_dur, round(o_s + 3.0, 2))
+                ost_list.append({
+                    "segment_id": seg_id,
+                    "start": o_s,
+                    "end": o_e,
+                    "text": ost["text"].strip()
+                })
 
             formatted_clips.append({
-                "id": f"clip_{idx + 1:02d}",
-                "title": item.get("title") or f"Clip #{idx + 1}: {top_banner}",
+                "id": item.get("clip_id") or f"clip_{idx + 1:02d}",
+                "rank": item.get("rank") or (idx + 1),
+                "title": clip_title,
                 "start": snapped_s,
                 "end": snapped_e,
                 "duration": clip_dur,
-                "virality_score": int(item["virality_score"]) if item.get("virality_score") is not None else None,
-                "retention_score": int(item["retention_score"]) if item.get("retention_score") is not None else None,
-                "info_density_score": int(item["info_density_score"]) if item.get("info_density_score") is not None else None,
-                "hook_strength": int(item["hook_strength"]) if item.get("hook_strength") is not None else None,
-                "hook_reason": item.get("hook_reason") or "Strong hook opening with immediate revelation.",
-                "value_takeaway": item.get("value_takeaway") or "High-density informative portion.",
+                "virality_score": cand["virality"],
+                "retention_score": cand["retention_pct"],
+                "info_density_score": cand["info_pct"],
+                "hook_strength": cand["hook_pct"],
+                "hook_reason": item.get("share_reason") or item.get("hook_reason") or "Strong story arc with emotional payoff.",
+                "value_takeaway": item.get("description") or item.get("value_takeaway") or "Self-contained inspiring moment.",
                 "top_banner_text": top_banner,
                 "badge_text": badge_text,
-                "callout_text": callout_text,
+                "callout_text": hook_fallback["callout_text"],
                 "style_preset": item.get("style_preset") or hook_fallback.get("style_preset", "inspire_gold"),
                 "subtitles": optimized_subs,
+                "on_screen_text": ost_list,
+                "emphasis_words": item.get("emphasis_words", []),
+                "thumbnail_text": item.get("thumbnail_text", ""),
+                "title_options": titles,
+                "description": item.get("description", ""),
+                "hashtags": item.get("hashtags", []),
+                "tags": item.get("tags", []),
+                "pinned_comment": item.get("pinned_comment", ""),
+                "target_audience": item.get("target_audience", ""),
+                "share_reason": item.get("share_reason", ""),
+                "broll": item.get("broll", []),
+                "music_mood": item.get("music_mood", ""),
+                "edit_notes": item.get("edit_notes", []),
+                "verify_before_publishing": bool(item.get("verify_before_publishing", False)),
+                "verify_reason": item.get("verify_reason", ""),
+                "content_risk": item.get("content_risk") or {"level": "low", "reason": ""},
                 "source": "gemini"
             })
 

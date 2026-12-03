@@ -144,24 +144,85 @@ def is_tamil_text(text: str) -> bool:
     return any(0x0B80 <= ord(ch) <= 0x0BFF for ch in text)
 
 
+COMMON_TELUGU_ENGLISH_LOANWORDS = {
+    "డిజైర్": "desire",
+    "కారు": "car",
+    "కార్": "car",
+    "ఆటో": "auto",
+    "ఆటోలో": "auto lo",
+    "టైం": "time",
+    "టైమ్": "time",
+    "లైఫ్": "life",
+    "స్టార్ట్": "start",
+    "వెయిట్": "wait",
+    "పర్మిషన్": "permission",
+    "ఎయిర్పోర్ట్": "airport",
+    "సిగ్నల్స్": "signals",
+    "సిగ్నల్": "signal",
+    "మొబైల్": "mobile",
+    "మినిస్టర్": "minister",
+    "ఫోన్": "phone",
+    "వీడియో": "video",
+    "ఛానెల్": "channel",
+    "కంటెంట్": "content",
+    "క్రియేటర్": "creator",
+    "ఫ్రస్ట్రేషన్": "frustration",
+    "కమిట్మెంట్": "commitment",
+    "రియలైజ్": "realize",
+    "రిస్క్": "risk",
+    "రెస్పెక్ట్": "respect",
+    "డిపెండెంట్": "dependent",
+    "సిట్యుయేషన్స్": "situations",
+    "కంపెనీ": "company",
+    "ఫ్యామిలీ": "family",
+    "బిజినెస్": "business",
+    "సక్సెస్": "success",
+}
+
+
 def transliterate_telugu_word(word: str) -> str:
     """
-    Romanize Telugu script to casual Latin spelling with no diacritics/macrons.
+    Romanize Telugu script to natural conversational Tenglish spelling
+    (preserving long vowels aa/ee/oo and natural n/m anusvara).
     """
     if not is_telugu_text(word):
         return word
+
+    # Check common spoken English loanwords first (preserving trailing punctuation)
+    m_punct = re.match(r"^([^\w\u0c00-\u0c7f]*)(.*?)([^\w\u0c00-\u0c7f]*)$", word)
+    if m_punct:
+        pre, core, post = m_punct.groups()
+        if core in COMMON_TELUGU_ENGLISH_LOANWORDS:
+            return f"{pre}{COMMON_TELUGU_ENGLISH_LOANWORDS[core]}{post}"
 
     if not INDIC_TRANSLIT_AVAILABLE:
         return word
 
     try:
         raw = sanscript.transliterate(word, sanscript.TELUGU, sanscript.ITRANS)
-        # Simplify ITRANS artifacts to casual spelling
-        s = raw.replace("M", "m").replace(".h", "h").replace("~N", "n").replace("~n", "n")
+        # Preserve ITRANS long vowels before lowercasing
+        s = raw
+        s = s.replace("R^i", "ru").replace("L^i", "lu")
+        s = s.replace("~N", "n").replace("~n", "n").replace(".n", "n")
+        s = s.replace("Sh", "sh").replace("S", "sh").replace("Ch", "chh").replace("GY", "gn")
+        s = s.replace(".h", "")
+
+        # Contextual anusvara M: 'm' at word end or before labial p/b/m, 'n' elsewhere
+        s = re.sub(r"M(?=[pbmPBM]|$|\s)", "m", s)
+        s = s.replace("M", "n")
+
+        # Natural Tenglish long vowels
+        s = s.replace("A", "aa").replace("I", "ee").replace("U", "oo")
         s = s.lower()
-        # Strip diacritics
+
+        # Strip combining marks/diacritics
         s = unicodedata.normalize('NFKD', s)
         s = ''.join(c for c in s if not unicodedata.combining(c))
+
+        # Smooth trailing/awkward clusters
+        s = re.sub(r"a{3,}", "aa", s)
+        s = re.sub(r"e{3,}", "ee", s)
+        s = re.sub(r"o{3,}", "oo", s)
         return s
     except Exception:
         return word
@@ -313,10 +374,14 @@ def clean_and_deoverlap_subtitles(
         next_sub = cleaned[i + 1]
 
         if next_sub['start'] <= cur_sub['start']:
-            next_sub['start'] = round(cur_sub['start'] + 0.3, 2)
+            next_sub['start'] = round(cur_sub['start'] + 0.35, 2)
 
-        if cur_sub['end'] > next_sub['start']:
-            cur_sub['end'] = round(max(cur_sub['start'] + 0.3, next_sub['start'] - min_gap), 2)
+        if cur_sub['end'] > next_sub['start'] - min_gap:
+            cur_sub['end'] = round(max(cur_sub['start'] + 0.25, next_sub['start'] - min_gap), 2)
+            if cur_sub['end'] + min_gap > next_sub['start']:
+                next_sub['start'] = round(cur_sub['end'] + min_gap, 2)
+                if next_sub['end'] <= next_sub['start']:
+                    next_sub['end'] = round(next_sub['start'] + 0.3, 2)
             cur_sub['duration'] = round(cur_sub['end'] - cur_sub['start'], 2)
 
     return cleaned
@@ -337,16 +402,30 @@ def optimize_subtitle_segments_for_shorts(
     """
     optimized: List[Dict[str, Any]] = []
 
-    for sub in subtitles:
+    # Pre-sort and clamp raw overlapping YouTube segments BEFORE chunking words
+    # so trailing padding doesn't push split chunks late into the next spoken line.
+    sorted_raw = sorted(
+        [dict(s) for s in subtitles if str(s.get('text', '')).strip()],
+        key=lambda x: float(x.get('start', 0.0))
+    )
+    for idx in range(len(sorted_raw) - 1):
+        cur_s = float(sorted_raw[idx].get('start', 0.0))
+        cur_e = float(sorted_raw[idx].get('end', cur_s + 2.0))
+        nxt_s = float(sorted_raw[idx + 1].get('start', 0.0))
+        if nxt_s > cur_s + 0.35 and cur_e > nxt_s - 0.04:
+            sorted_raw[idx]['end'] = round(nxt_s - 0.04, 2)
+
+    for sub in sorted_raw:
         start = float(sub.get('start', 0.0))
         end = float(sub.get('end', start + 2.0))
+        if end <= start + 0.2:
+            end = start + 0.5
         text = str(sub.get('text', '')).strip()
         if not text:
             continue
 
         # Determine target text based on caption_mode
         processed_text = text
-        detected = detect_script(text)
 
         if caption_mode == "roman":
             if is_telugu_text(text):
@@ -364,28 +443,35 @@ def optimize_subtitle_segments_for_shorts(
 
         if len(words) <= max_words_per_screen:
             optimized.append({
-                'start': start,
-                'end': end,
+                'start': round(start, 2),
+                'end': round(end, 2),
                 'duration': round(end - start, 2),
                 'text': " ".join(words),
                 'words': words
             })
         else:
-            # Chunk long lines into chunks of at most max_words_per_screen
+            # Chunk long lines proportionally by character weight for tighter speech sync
             num_chunks = (len(words) + max_words_per_screen - 1) // max_words_per_screen
             total_dur = max(0.5, end - start)
-            chunk_dur = total_dur / num_chunks
+            chunks = [
+                words[c_idx * max_words_per_screen : (c_idx + 1) * max_words_per_screen]
+                for c_idx in range(num_chunks)
+            ]
+            weights = [max(1, sum(len(w) for w in cw)) for cw in chunks]
+            total_weight = sum(weights)
 
-            for c_idx in range(num_chunks):
-                c_start = start + (c_idx * chunk_dur)
-                c_end = c_start + chunk_dur
-                c_words = words[c_idx * max_words_per_screen : (c_idx + 1) * max_words_per_screen]
+            cursor = start
+            for cw, wt in zip(chunks, weights):
+                c_dur = total_dur * (wt / total_weight)
+                c_start = cursor
+                c_end = min(end, cursor + c_dur)
+                cursor = c_end
                 optimized.append({
                     'start': round(c_start, 2),
-                    'end': round(c_end, 2),
-                    'duration': round(c_end - c_start, 2),
-                    'text': " ".join(c_words),
-                    'words': c_words
+                    'end': round(max(c_start + 0.25, c_end), 2),
+                    'duration': round(max(0.25, c_end - c_start), 2),
+                    'text': " ".join(cw),
+                    'words': cw
                 })
 
     return clean_and_deoverlap_subtitles(optimized)

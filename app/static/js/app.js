@@ -10,9 +10,10 @@ document.addEventListener("DOMContentLoaded", () => {
     clips: [],
     selectedClip: null,
     subtitles: [],
+    originalSubtitles: [],
     stylePreset: "inspire_gold",
-    captionMode: "roman",
-    layoutMode: "blur_bg",
+    captionMode: "native",
+    layoutMode: "square_black",
     activeTaskInterval: null
   };
 
@@ -20,6 +21,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const tabContents = {
     youtube: document.getElementById("tabYoutube"),
     upload: document.getElementById("tabUpload"),
+    gemini_json: document.getElementById("tabGeminiJson"),
     demo: document.getElementById("tabDemo")
   };
 
@@ -27,11 +29,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnAnalyzeUrl = document.getElementById("btnAnalyzeUrl");
   const videoFileInput = document.getElementById("videoFileInput");
   const btnUploadVideo = document.getElementById("btnUploadVideo");
+  const geminiJsonUrlInput = document.getElementById("geminiJsonUrlInput");
+  const geminiJsonTextarea = document.getElementById("geminiJsonTextarea");
+  const btnImportGeminiJson = document.getElementById("btnImportGeminiJson");
+  const onScreenTextCard = document.getElementById("onScreenTextCard");
+  const onScreenTextList = document.getElementById("onScreenTextList");
+  const chkBurnOnScreenText = document.getElementById("chkBurnOnScreenText");
+  const publishingKitCard = document.getElementById("publishingKitCard");
+  const publishingKitContent = document.getElementById("publishingKitContent");
   const btnRunDemo = document.getElementById("btnRunDemo");
   const sampleChipLocal = document.getElementById("sampleChipLocal");
   const durationSelect = document.getElementById("durationSelect");
   const layoutSelect = document.getElementById("layoutSelect");
-  const captionModeSelect = document.getElementById("captionModeSelect");
   const btnScriptTanglish = document.getElementById("btnScriptTanglish");
   const btnScriptNative = document.getElementById("btnScriptNative");
 
@@ -49,6 +58,41 @@ document.addEventListener("DOMContentLoaded", () => {
   const mockSubText = document.getElementById("mockSubText");
 
   const inputHookTitle = document.getElementById("inputHookTitle");
+  const btnAiGenerateHook = document.getElementById("btnAiGenerateHook");
+  if (btnAiGenerateHook) {
+    btnAiGenerateHook.addEventListener("click", async () => {
+      if (!state.subtitles || state.subtitles.length === 0) {
+        alert("No transcript subtitles available for this clip.");
+        return;
+      }
+      const origHtml = btnAiGenerateHook.innerHTML;
+      btnAiGenerateHook.disabled = true;
+      btnAiGenerateHook.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Thinking...';
+      try {
+        const res = await fetch("/api/generate-hook", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subtitles: state.subtitles,
+            video_title: state.currentVideo ? state.currentVideo.title : ""
+          })
+        });
+        const data = await res.json();
+        if (data.success && data.hook_text) {
+          inputHookTitle.value = data.hook_text;
+          if (state.selectedClip) state.selectedClip.top_banner_text = data.hook_text;
+          updatePhoneMock();
+        } else {
+          alert(data.error || "Failed to generate AI hook.");
+        }
+      } catch (e) {
+        alert("Error generating AI hook: " + e.message);
+      } finally {
+        btnAiGenerateHook.disabled = false;
+        btnAiGenerateHook.innerHTML = origHtml;
+      }
+    });
+  }
   const inputBadgeText = document.getElementById("inputBadgeText");
   const presetCards = document.querySelectorAll(".preset-card");
   const subtitlesList = document.getElementById("subtitlesList");
@@ -151,7 +195,22 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  btnSettings.addEventListener("click", () => settingsModal.classList.add("active"));
+  const inputGeminiPrompt = document.getElementById("inputGeminiPrompt");
+
+  btnSettings.addEventListener("click", async () => {
+    settingsModal.classList.add("active");
+    if (inputGeminiPrompt) {
+      try {
+        const res = await fetch("/api/prompt");
+        const data = await res.json();
+        if (data.success && typeof data.prompt === "string") {
+          inputGeminiPrompt.value = data.prompt;
+        }
+      } catch (e) {
+        console.warn("Could not load prompt:", e);
+      }
+    }
+  });
   const closeSettings = () => settingsModal.classList.remove("active");
   btnCloseSettings.addEventListener("click", closeSettings);
   btnCancelSettings.addEventListener("click", closeSettings);
@@ -159,13 +218,32 @@ document.addEventListener("DOMContentLoaded", () => {
   btnSaveSettings.addEventListener("click", async () => {
     const key = inputGeminiApiKey.value.trim();
     const cookiesText = cookiesTextInput ? cookiesTextInput.value.trim() : "";
+    const promptText = inputGeminiPrompt ? inputGeminiPrompt.value : "";
     try {
       if (cookiesText) {
-        await fetch("/api/save-cookies", {
+        const cRes = await fetch("/api/save-cookies", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ cookies: cookiesText })
         });
+        const cData = await cRes.json();
+        if (!cRes.ok || !cData.success) {
+          alert("Cookies Error: " + (cData.error || "Invalid cookies format"));
+          return;
+        }
+      }
+
+      if (promptText && promptText.trim()) {
+        const pRes = await fetch("/api/prompt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: promptText })
+        });
+        const pData = await pRes.json();
+        if (!pRes.ok || !pData.success) {
+          alert("Prompt Error: " + (pData.error || "Failed to save prompt"));
+          return;
+        }
       }
 
       const res = await fetch("/api/save-settings", {
@@ -184,6 +262,42 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  if (btnImportGeminiJson) {
+    btnImportGeminiJson.addEventListener("click", async () => {
+      const jsonText = geminiJsonTextarea ? geminiJsonTextarea.value.trim() : "";
+      const urlVal = geminiJsonUrlInput ? geminiJsonUrlInput.value.trim() : "";
+      if (!jsonText) {
+        alert("Please paste the Gemini JSON output.");
+        return;
+      }
+      showProgress("Importing Gemini Clips", "Parsing clips, hooks, on-screen text, and metadata...", 35);
+      try {
+        const captionMode = "native";
+        const res = await fetch("/api/import-gemini-json", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: urlVal,
+            gemini_json: jsonText,
+            caption_mode: captionMode
+          })
+        });
+        const data = await res.json();
+        hideProgress();
+        if (!data.success) {
+          alert("Import failed: " + (data.error || "Unknown error"));
+          return;
+        }
+        state.currentVideo = data.video_info;
+        state.clips = data.clips || [];
+        renderClipsGrid(state.clips, data.video_info);
+      } catch (e) {
+        hideProgress();
+        alert("Error importing JSON: " + e.message);
+      }
+    });
+  }
+
   btnAnalyzeUrl.addEventListener("click", async () => {
     const url = youtubeUrlInput.value.trim();
     if (!url) {
@@ -195,7 +309,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       const targetDur = parseFloat(durationSelect.value) || 35.0;
-      const captionMode = captionModeSelect ? captionModeSelect.value : "native";
+      const captionMode = "native";
       const res = await fetch("/api/analyze-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -244,11 +358,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  btnRunDemo.addEventListener("click", runLocalDemo);
-  sampleChipLocal.addEventListener("click", () => {
-    youtubeUrlInput.value = "https://www.youtube.com/watch?v=BQO7qvAxLxg";
-    btnAnalyzeUrl.click();
-  });
+  if (btnRunDemo) btnRunDemo.addEventListener("click", runLocalDemo);
+  if (sampleChipLocal) {
+    sampleChipLocal.addEventListener("click", () => {
+      youtubeUrlInput.value = "";
+    });
+  }
 
   btnUploadVideo.addEventListener("click", async () => {
     const file = videoFileInput.files[0];
@@ -259,9 +374,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const formData = new FormData();
     formData.append("video", file);
-    if (captionModeSelect) {
-      formData.append("caption_mode", captionModeSelect.value);
-    }
+    formData.append("caption_mode", "native");
     showProgress("Uploading Video", "Uploading and evaluating retention segments...", 25);
 
     try {
@@ -409,6 +522,15 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     state.subtitles = rawSubs;
+    state.originalSubtitles = JSON.parse(JSON.stringify(rawSubs));
+    state.captionMode = "native";
+    state.geminiAudioSynced = false;
+    if (btnScriptTanglish && btnScriptNative) {
+      btnScriptNative.style.background = "var(--primary)";
+      btnScriptNative.style.color = "#fff";
+      btnScriptTanglish.style.background = "transparent";
+      btnScriptTanglish.style.color = "var(--text-muted)";
+    }
 
     if (currentEditingClipTitle) {
       currentEditingClipTitle.innerText = clip.title || `Clip (${clip.duration}s)`;
@@ -419,7 +541,10 @@ document.addEventListener("DOMContentLoaded", () => {
       banner = "⚡ జీవితంలో ఎప్పటికీ మర్చిపోకూడని పాఠం";
     }
     inputHookTitle.value = banner;
-    inputBadgeText.value = clip.badge_text || "💡 ప్రో సీక్రెట్";
+    const channelName = (state.currentVideo && state.currentVideo.channel && state.currentVideo.channel !== "Unknown")
+      ? `source: @${state.currentVideo.channel}`
+      : "";
+    inputBadgeText.value = channelName || "source: @inspirewithsai";
     inputStartTime.value = clip.start;
     inputEndTime.value = clip.end;
     updateDurationDisplay();
@@ -434,9 +559,12 @@ document.addEventListener("DOMContentLoaded", () => {
         c.classList.remove("active");
       }
     });
+    applyPresetToMock(targetPreset);
 
     updatePhoneMock();
     renderSubtitlesList();
+    renderOnScreenTextList(clip);
+    renderPublishingKit(clip);
 
     studioSection.style.display = "block";
     resultCard.style.display = "none";
@@ -512,8 +640,18 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   function updatePhoneMock() {
-    mockBannerTitle.innerText = inputHookTitle.value.trim() || "🔥 HOOK BANNER";
-    mockBadgeText.innerText = inputBadgeText.value.trim() || "💡 PRO SECRET";
+    const rawHook = inputHookTitle.value.trim() || "🔥 HOOK BANNER";
+    const words = rawHook.split(/\s+/);
+    if (words.length > 2) {
+      const mid = Math.ceil(words.length / 2);
+      const line1 = escapeHtml(words.slice(0, mid).join(" "));
+      const line2 = escapeHtml(words.slice(mid).join(" "));
+      const t = PRESET_THEMES[state.stylePreset] || PRESET_THEMES.inspire_gold;
+      mockBannerTitle.innerHTML = `<span style="color:${t.titleColor}">${line1}</span><br><span style="color:#FFFFFF">${line2}</span>`;
+    } else {
+      mockBannerTitle.innerText = rawHook;
+    }
+    mockBadgeText.innerText = inputBadgeText.value.trim();
 
     if (state.subtitles.length > 0) {
       renderHighlightedWords(mockSubText, state.subtitles[0].text);
@@ -535,11 +673,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function applyPresetToMock(presetName) {
     const t = PRESET_THEMES[presetName] || PRESET_THEMES.inspire_gold;
-    mockTopBanner.style.borderColor = t.border;
-    mockBadgeText.style.background = t.badgeBg;
-    mockBadgeText.style.color = t.badgeColor;
-    mockBannerTitle.style.color = t.titleColor;
+    mockBadgeText.style.background = "transparent";
+    mockBadgeText.style.color = "#FFFFFF";
+    const mockWm = document.getElementById("mockWatermark");
+    if (mockWm) mockWm.style.color = t.highlight;
     mockSubCard.querySelector(".word-highlight")?.style.setProperty("color", t.highlight, "important");
+    updatePhoneMock();
   }
 
   presetCards.forEach(card => {
@@ -550,6 +689,94 @@ document.addEventListener("DOMContentLoaded", () => {
       applyPresetToMock(state.stylePreset);
     });
   });
+
+  function renderOnScreenTextList(clip) {
+    if (!onScreenTextCard || !onScreenTextList) return;
+    const ost = clip.on_screen_text || [];
+    if (!ost.length) {
+      onScreenTextCard.style.display = "none";
+      onScreenTextList.innerHTML = "";
+      return;
+    }
+    onScreenTextCard.style.display = "block";
+    onScreenTextList.innerHTML = "";
+    ost.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "sub-row";
+      row.innerHTML = `
+        <div class="sub-timing">${Number(item.start || 0).toFixed(1)}s - ${Number(item.end || 0).toFixed(1)}s</div>
+        <input type="text" class="sub-input" value="${escapeHtml(item.text || "")}">
+      `;
+      const inp = row.querySelector("input");
+      inp.addEventListener("input", (e) => {
+        clip.on_screen_text[idx].text = e.target.value;
+      });
+      onScreenTextList.appendChild(row);
+    });
+  }
+
+  function renderPublishingKit(clip) {
+    if (!publishingKitCard || !publishingKitContent) return;
+    const titles = clip.title_options || [];
+    const desc = clip.description || "";
+    const hashtags = (clip.hashtags || []).join(" ");
+    const tags = (clip.tags || []).join(", ");
+    const comment = clip.pinned_comment || "";
+    const music = clip.music_mood || "";
+    const broll = clip.broll || [];
+    const editNotes = clip.edit_notes || [];
+    const verify = clip.verify_before_publishing;
+    const verifyReason = clip.verify_reason || "";
+
+    if (!titles.length && !desc && !hashtags && !comment && !music && !broll.length) {
+      publishingKitCard.style.display = "none";
+      return;
+    }
+
+    publishingKitCard.style.display = "block";
+    const copyBtn = (label, txt) =>
+      `<button type="button" class="btn-secondary btn-sm btn-copy-kit" data-copy="${escapeHtml(txt)}" style="padding:2px 8px;font-size:0.72rem;"><i class="fa-regular fa-copy"></i> ${label}</button>`;
+
+    let html = "";
+    if (verify) {
+      html += `<div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#fbbf24;padding:8px 10px;border-radius:6px;font-size:0.78rem;">
+        <strong><i class="fa-solid fa-triangle-exclamation"></i> Verify before publishing:</strong> ${escapeHtml(verifyReason)}
+      </div>`;
+    }
+    if (titles.length) {
+      html += `<div><strong>Title Options:</strong><ul style="margin:4px 0 0 16px;padding:0;">${titles.map(t => `<li style="margin-bottom:4px;">${escapeHtml(t)} ${copyBtn("Copy", t)}</li>`).join("")}</ul></div>`;
+    }
+    if (desc) {
+      html += `<div><strong>Description:</strong> ${copyBtn("Copy", desc)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(desc)}</div></div>`;
+    }
+    if (hashtags) {
+      html += `<div><strong>Hashtags:</strong> ${copyBtn("Copy", hashtags)}<div style="color:#60a5fa;margin-top:3px;">${escapeHtml(hashtags)}</div></div>`;
+    }
+    if (tags) {
+      html += `<div><strong>Tags:</strong> ${copyBtn("Copy", tags)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(tags)}</div></div>`;
+    }
+    if (comment) {
+      html += `<div><strong>Pinned Comment:</strong> ${copyBtn("Copy", comment)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(comment)}</div></div>`;
+    }
+    if (music) {
+      html += `<div><strong>Music Mood:</strong> <span style="color:var(--text-muted);">${escapeHtml(music)}</span></div>`;
+    }
+    if (broll.length) {
+      html += `<div><strong>B-Roll Ideas:</strong><ul style="margin:4px 0 0 16px;padding:0;color:var(--text-muted);">${broll.map(b => `<li>[#${b.segment_id}] ${escapeHtml(b.idea || "")}</li>`).join("")}</ul></div>`;
+    }
+    if (editNotes.length) {
+      html += `<div><strong>Edit Notes:</strong><ul style="margin:4px 0 0 16px;padding:0;color:var(--text-muted);">${editNotes.map(n => `<li>[#${n.segment_id}] ${escapeHtml(n.note || "")}</li>`).join("")}</ul></div>`;
+    }
+
+    publishingKitContent.innerHTML = html;
+    publishingKitContent.querySelectorAll(".btn-copy-kit").forEach(btn => {
+      btn.addEventListener("click", () => {
+        navigator.clipboard?.writeText(btn.getAttribute("data-copy") || "");
+        btn.innerHTML = '<i class="fa-solid fa-check"></i> Copied';
+        setTimeout(() => { btn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy'; }, 1500);
+      });
+    });
+  }
 
   function renderSubtitlesList() {
     subtitlesList.innerHTML = "";
@@ -593,7 +820,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   async function setScriptMode(mode) {
     state.captionMode = mode;
-    if (captionModeSelect) captionModeSelect.value = mode;
 
     if (btnScriptTanglish && btnScriptNative) {
       if (mode === "roman") {
@@ -610,6 +836,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (state.subtitles.length > 0) {
+      if (mode === "native" && Array.isArray(state.originalSubtitles) && state.originalSubtitles.length > 0) {
+        state.subtitles = JSON.parse(JSON.stringify(state.originalSubtitles));
+        renderSubtitlesList();
+        updatePhoneMock();
+        return;
+      }
       showProgress("Converting Script", `Switching captions to ${mode === 'roman' ? 'Tanglish (Roman script)' : 'Telugu script'}...`, 50);
       try {
         const res = await fetch("/api/convert-tanglish", {
@@ -639,9 +871,62 @@ document.addEventListener("DOMContentLoaded", () => {
   if (btnScriptTanglish) btnScriptTanglish.addEventListener("click", () => setScriptMode("roman"));
   if (btnScriptNative) btnScriptNative.addEventListener("click", () => setScriptMode("native"));
 
+  function shiftAllSubtitles(deltaSec) {
+    if (!state.subtitles || state.subtitles.length === 0) return;
+    state.subtitles.forEach(s => {
+      s.start = Math.max(0, Math.round((parseFloat(s.start || 0) + deltaSec) * 100) / 100);
+      s.end = Math.max(s.start + 0.2, Math.round((parseFloat(s.end || 0) + deltaSec) * 100) / 100);
+    });
+    renderSubtitlesList();
+    updatePhoneMock();
+  }
+  const btnSyncEarlier = document.getElementById("btnSyncEarlier");
+  const btnSyncLater = document.getElementById("btnSyncLater");
+  const btnSyncGeminiAudio = document.getElementById("btnSyncGeminiAudio");
+  if (btnSyncEarlier) btnSyncEarlier.addEventListener("click", () => shiftAllSubtitles(-0.2));
+  if (btnSyncLater) btnSyncLater.addEventListener("click", () => shiftAllSubtitles(0.2));
+  if (btnSyncGeminiAudio) {
+    btnSyncGeminiAudio.addEventListener("click", async () => {
+      const s = parseFloat(inputStartTime.value) || 0.0;
+      const e = parseFloat(inputEndTime.value) || 0.0;
+      if (e <= s) {
+        alert("End time must be greater than start time.");
+        return;
+      }
+      showProgress("Transcribing Clip Audio", "Listening to clip audio with Gemini (Telugu + English)...", 40);
+      try {
+        const res = await fetch("/api/transcribe-clip-audio", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: state.currentVideo ? state.currentVideo.url : null,
+            filename: state.currentVideo ? state.currentVideo.filename : null,
+            start_time: s,
+            end_time: e
+          })
+        });
+        const data = await res.json();
+        hideProgress();
+        if (data.success && data.subtitles) {
+          state.subtitles = data.subtitles;
+          state.originalSubtitles = JSON.parse(JSON.stringify(data.subtitles));
+          state.geminiAudioSynced = true;
+          setScriptMode("native");
+          renderSubtitlesList();
+          updatePhoneMock();
+        } else {
+          alert("Audio sync failed: " + (data.error || "Unknown error"));
+        }
+      } catch (err) {
+        hideProgress();
+        alert("Audio sync error: " + err.message);
+      }
+    });
+  }
+
   btnReconvertTanglish.addEventListener("click", async () => {
     if (state.subtitles.length === 0) return;
-    const captionMode = state.captionMode || (captionModeSelect ? captionModeSelect.value : "roman");
+    const captionMode = state.captionMode || "native";
     setScriptMode(captionMode);
   });
 
@@ -684,9 +969,30 @@ document.addEventListener("DOMContentLoaded", () => {
       top_hook_banner: inputHookTitle.value.trim(),
       badge_text: inputBadgeText.value.trim(),
       subtitles: state.subtitles,
+      on_screen_text: (chkBurnOnScreenText && chkBurnOnScreenText.checked && state.selectedClip && state.selectedClip.on_screen_text) ? state.selectedClip.on_screen_text : [],
+      emphasis_words: (state.selectedClip && state.selectedClip.emphasis_words) ? state.selectedClip.emphasis_words : [],
       layout_mode: layoutSelect.value,
       style_preset: state.stylePreset || "inspire_gold",
-      caption_mode: state.captionMode || (captionModeSelect ? captionModeSelect.value : "roman")
+      caption_mode: state.captionMode || "native",
+      gemini_audio_synced: Boolean(state.geminiAudioSynced),
+      english_font: (document.getElementById("fontSelect") && document.getElementById("fontSelect").value) || "arial_black",
+      clip_metadata: state.selectedClip ? {
+        title_options: state.selectedClip.title_options || [],
+        description: state.selectedClip.description || "",
+        hashtags: state.selectedClip.hashtags || [],
+        tags: state.selectedClip.tags || [],
+        pinned_comment: state.selectedClip.pinned_comment || "",
+        target_audience: state.selectedClip.target_audience || "",
+        share_reason: state.selectedClip.share_reason || "",
+        broll: state.selectedClip.broll || [],
+        music_mood: state.selectedClip.music_mood || "",
+        edit_notes: state.selectedClip.edit_notes || [],
+        verify_before_publishing: !!state.selectedClip.verify_before_publishing,
+        verify_reason: state.selectedClip.verify_reason || "",
+        content_risk: state.selectedClip.content_risk || null,
+        virality_score: state.selectedClip.virality_score,
+        thumbnail_text: state.selectedClip.thumbnail_text || ""
+      } : {}
     };
 
     showProgress("Initializing Render Engine", "Sending render configuration to FFmpeg & Pillow...", 10);
@@ -742,95 +1048,341 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 750);
   }
 
+  let archiveSelectMode = false;
+  let archiveShortsCache = [];
+  const selectedArchiveFiles = new Set();
+
+  const btnSelectArchive = document.getElementById("btnSelectArchive");
+  const archiveBulkBar = document.getElementById("archiveBulkBar");
+  const archiveSelectedCount = document.getElementById("archiveSelectedCount");
+  const btnArchiveSelectAll = document.getElementById("btnArchiveSelectAll");
+  const btnArchiveClearAll = document.getElementById("btnArchiveClearAll");
+  const btnBulkSaveArchive = document.getElementById("btnBulkSaveArchive");
+  const btnBulkDeleteArchive = document.getElementById("btnBulkDeleteArchive");
+  const btnCancelSelectArchive = document.getElementById("btnCancelSelectArchive");
+
+  function updateArchiveBulkBar() {
+    if (archiveBulkBar) {
+      archiveBulkBar.style.display = archiveSelectMode ? "flex" : "none";
+    }
+    if (archiveSelectedCount) {
+      archiveSelectedCount.innerText = `${selectedArchiveFiles.size} selected`;
+    }
+    if (btnSelectArchive) {
+      btnSelectArchive.style.borderColor = archiveSelectMode ? "var(--primary)" : "";
+      btnSelectArchive.style.color = archiveSelectMode ? "var(--primary)" : "";
+    }
+  }
+
+  function renderArchiveTiles() {
+    if (!libraryGrid) return;
+    libraryGrid.innerHTML = "";
+    if (archiveShortsCache.length === 0) {
+      libraryGrid.innerHTML = `
+        <div style="width: 100%; text-align: center; color: var(--text-dim); padding: 2rem;">
+          No rendered shorts yet. Select a clip above and click "Export 1080p MP4".
+        </div>
+      `;
+      return;
+    }
+
+    archiveShortsCache.forEach(s => {
+      const isSelected = selectedArchiveFiles.has(s.filename);
+      const card = document.createElement("div");
+      card.className = "archive-icon-tile";
+      card.style.cssText = `width: 96px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px; border-radius: 10px; background: var(--bg-card); border: 2px solid ${isSelected ? "var(--primary)" : "var(--border)"}; transition: transform 0.15s, border-color 0.15s; position: relative;`;
+      const safeVideoUrl = encodeURI(s.video_url || "");
+      const safeTitle = escapeHtml(s.title || s.filename || "");
+      card.innerHTML = `
+        <div style="position: relative; width: 82px; height: 130px; background: #000; border-radius: 7px; overflow: hidden;">
+          <video src="${safeVideoUrl}#t=0.5" preload="metadata" muted playsinline style="width: 100%; height: 100%; object-fit: cover; pointer-events: none;"></video>
+          <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: ${isSelected ? "rgba(56,189,248,0.22)" : "rgba(0,0,0,0.28)"};">
+            <i class="fa-solid ${archiveSelectMode ? (isSelected ? "fa-circle-check" : "fa-regular fa-circle") : "fa-circle-play"}" style="font-size: 1.5rem; color: ${isSelected ? "#38bdf8" : "rgba(255,255,255,0.9)"}; text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>
+          </div>
+          <span style="position: absolute; bottom: 4px; right: 4px; background: rgba(0,0,0,0.75); color: #FFD700; font-size: 0.62rem; font-weight: 700; padding: 1px 5px; border-radius: 4px;">${s.size_mb}MB</span>
+        </div>
+        <div style="width: 100%; font-size: 0.7rem; font-weight: 600; color: #e2e8f0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeTitle}">
+          ${safeTitle}
+        </div>
+      `;
+      card.addEventListener("mouseenter", () => { if (!isSelected) card.style.borderColor = "var(--primary)"; card.style.transform = "translateY(-2px)"; });
+      card.addEventListener("mouseleave", () => { card.style.borderColor = isSelected ? "var(--primary)" : "var(--border)"; card.style.transform = "none"; });
+      card.addEventListener("click", () => {
+        if (archiveSelectMode) {
+          if (selectedArchiveFiles.has(s.filename)) {
+            selectedArchiveFiles.delete(s.filename);
+          } else {
+            selectedArchiveFiles.add(s.filename);
+          }
+          updateArchiveBulkBar();
+          renderArchiveTiles();
+        } else {
+          openArchiveDetailModal(s);
+        }
+      });
+      libraryGrid.appendChild(card);
+    });
+  }
+
+  if (btnSelectArchive) {
+    btnSelectArchive.addEventListener("click", (e) => {
+      e.stopPropagation();
+      archiveSelectMode = !archiveSelectMode;
+      if (!archiveSelectMode) selectedArchiveFiles.clear();
+      if (archiveSelectMode && libraryGrid && libraryGrid.style.display === "none") {
+        libraryGrid.style.display = "flex";
+        if (libraryChevron) libraryChevron.className = "fa-solid fa-chevron-up";
+        if (libraryToggleText) libraryToggleText.innerText = "Hide Archive";
+      }
+      updateArchiveBulkBar();
+      renderArchiveTiles();
+    });
+  }
+  if (btnCancelSelectArchive) {
+    btnCancelSelectArchive.addEventListener("click", () => {
+      archiveSelectMode = false;
+      selectedArchiveFiles.clear();
+      updateArchiveBulkBar();
+      renderArchiveTiles();
+    });
+  }
+  if (btnArchiveSelectAll) {
+    btnArchiveSelectAll.addEventListener("click", () => {
+      archiveShortsCache.forEach(s => selectedArchiveFiles.add(s.filename));
+      updateArchiveBulkBar();
+      renderArchiveTiles();
+    });
+  }
+  if (btnArchiveClearAll) {
+    btnArchiveClearAll.addEventListener("click", () => {
+      selectedArchiveFiles.clear();
+      updateArchiveBulkBar();
+      renderArchiveTiles();
+    });
+  }
+  if (btnBulkDeleteArchive) {
+    btnBulkDeleteArchive.addEventListener("click", async () => {
+      const files = Array.from(selectedArchiveFiles);
+      if (!files.length) {
+        alert("Select at least one clip first.");
+        return;
+      }
+      if (!confirm(`Permanently delete ${files.length} selected short(s)?`)) return;
+      btnBulkDeleteArchive.disabled = true;
+      try {
+        const res = await fetch("/api/rendered-shorts/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filenames: files })
+        });
+        const data = await res.json();
+        if (data.success) {
+          selectedArchiveFiles.clear();
+          archiveSelectMode = false;
+          updateArchiveBulkBar();
+          await loadRenderedLibrary();
+        } else {
+          alert(data.error || "Bulk delete failed.");
+        }
+      } catch (e) {
+        alert("Bulk delete error: " + e.message);
+      } finally {
+        btnBulkDeleteArchive.disabled = false;
+      }
+    });
+  }
+  if (btnBulkSaveArchive) {
+    btnBulkSaveArchive.addEventListener("click", async () => {
+      const files = Array.from(selectedArchiveFiles);
+      if (!files.length) {
+        alert("Select at least one clip first.");
+        return;
+      }
+      const origHtml = btnBulkSaveArchive.innerHTML;
+      btnBulkSaveArchive.disabled = true;
+      btnBulkSaveArchive.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Packaging ZIP...';
+      try {
+        const res = await fetch("/api/rendered-shorts/bulk-download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filenames: files })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          alert(err.error || "Failed to package selected shorts.");
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "cutline_shorts_bundle.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        alert("Bulk download error: " + e.message);
+      } finally {
+        btnBulkSaveArchive.disabled = false;
+        btnBulkSaveArchive.innerHTML = origHtml;
+      }
+    });
+  }
+
   async function loadRenderedLibrary() {
     if (!libraryGrid) return;
     try {
       const res = await fetch("/api/rendered-shorts");
       const data = await res.json();
       const shorts = data.shorts || [];
+      archiveShortsCache = shorts;
       if (libraryCounter) libraryCounter.innerText = `${shorts.length} Ready`;
-      libraryGrid.innerHTML = "";
-
-      if (shorts.length === 0) {
-        libraryGrid.innerHTML = `
-          <div style="grid-column: 1/-1; text-align: center; color: var(--text-dim); padding: 2rem;">
-            No rendered shorts yet. Select a clip above and click "Render 9:16 Short".
-          </div>
-        `;
-        return;
-      }
-
-      shorts.forEach(s => {
-        const card = document.createElement("div");
-        card.className = "archive-item-card";
-        card.style.cssText = "display: flex; gap: 14px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; align-items: center; width: 100%; box-sizing: border-box;";
-        const safeVideoUrl = encodeURI(s.video_url || "");
-        const safeFilename = escapeHtml(s.filename || "");
-        const safeTitle = escapeHtml(s.title || "");
-        const safeSrtUrl = s.srt_url ? encodeURI(s.srt_url) : "";
-        card.innerHTML = `
-          <div style="width: 76px; height: 124px; flex-shrink: 0; background: #000; border-radius: 6px; overflow: hidden;">
-            <video src="${safeVideoUrl}" controls playsinline style="width: 100%; height: 100%; object-fit: cover;"></video>
-          </div>
-          <div style="flex: 1; min-width: 0;">
-            <div style="font-size: 0.72rem; color: #FFD700; font-weight: 700; margin-bottom: 4px;">
-              <i class="fa-solid fa-box-archive"></i> Saved Export &bull; 1080×1920
-            </div>
-            <h4 style="font-size: 0.92rem; font-weight: 600; color: #fff; margin: 0 0 6px 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;">${safeTitle}</h4>
-            <div style="font-size: 0.75rem; color: var(--text-dim);">
-              Size: ${s.size_mb} MB &bull; MP4
-            </div>
-          </div>
-          <div style="display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;">
-            <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="font-size: 0.75rem; padding: 6px 14px; text-decoration: none; justify-content: center;">
-              <i class="fa-solid fa-download"></i> MP4
-            </a>
-            ${safeSrtUrl ? `
-              <a href="${safeSrtUrl}" download class="btn-secondary" style="font-size: 0.75rem; padding: 4px 10px; text-decoration: none; justify-content: center;">
-                <i class="fa-solid fa-file-lines"></i> SRT
-              </a>
-            ` : ""}
-            <button class="btn-secondary btn-delete-archive" data-filename="${safeFilename}" style="font-size: 0.75rem; padding: 4px 10px; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.4); cursor: pointer;" title="Delete this short">
-              <i class="fa-solid fa-trash-can"></i> Delete
-            </button>
-          </div>
-        `;
-        libraryGrid.appendChild(card);
-      });
-
-      libraryGrid.querySelectorAll(".btn-delete-archive").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const fname = btn.dataset.filename;
-          if (!fname) return;
-          if (!confirm(`Are you sure you want to delete "${fname}"? This will permanently remove the short.`)) {
-            return;
-          }
-          btn.disabled = true;
-          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-          try {
-            const delRes = await fetch(`/api/rendered-shorts/${encodeURIComponent(fname)}`, {
-              method: "DELETE"
-            });
-            const delData = await delRes.json();
-            if (delData.success) {
-              await loadRenderedLibrary();
-            } else {
-              alert("Failed to delete clip: " + (delData.error || "Unknown error"));
-              btn.disabled = false;
-              btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
-            }
-          } catch (err) {
-            alert("Delete request error: " + err.message);
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
-          }
-        });
-      });
+      updateArchiveBulkBar();
+      renderArchiveTiles();
     } catch (e) {
       console.warn("Could not load library:", e);
     }
+  }
+
+  const archiveDetailModal = document.getElementById("archiveDetailModal");
+  const btnCloseArchiveModal = document.getElementById("btnCloseArchiveModal");
+  const archiveModalVideo = document.getElementById("archiveModalVideo");
+  const archiveModalTitle = document.getElementById("archiveModalTitle");
+  const archiveModalActions = document.getElementById("archiveModalActions");
+  const archiveModalDetails = document.getElementById("archiveModalDetails");
+
+  function closeArchiveModal() {
+    if (archiveDetailModal) archiveDetailModal.classList.remove("active");
+    if (archiveModalVideo) { archiveModalVideo.pause(); archiveModalVideo.src = ""; }
+  }
+  if (btnCloseArchiveModal) btnCloseArchiveModal.addEventListener("click", closeArchiveModal);
+  if (archiveDetailModal) {
+    archiveDetailModal.addEventListener("click", (e) => {
+      if (e.target === archiveDetailModal) closeArchiveModal();
+    });
+  }
+
+  function openArchiveDetailModal(s) {
+    if (!archiveDetailModal) return;
+    const safeVideoUrl = encodeURI(s.video_url || "");
+    const safeFilename = escapeHtml(s.filename || "");
+    const safeSrtUrl = s.srt_url ? encodeURI(s.srt_url) : "";
+    const meta = s.meta || {};
+
+    if (archiveModalTitle) {
+      archiveModalTitle.innerHTML = `<i class="fa-solid fa-film" style="color: var(--primary);"></i> ${escapeHtml(s.title || s.filename)}`;
+    }
+    if (archiveModalVideo) {
+      archiveModalVideo.src = safeVideoUrl;
+    }
+    if (archiveModalActions) {
+      archiveModalActions.innerHTML = `
+        <a href="${safeVideoUrl}" download="${safeFilename}" class="btn-primary" style="justify-content: center; text-decoration: none; font-size: 0.82rem;">
+          <i class="fa-solid fa-download"></i> Download MP4 (${s.size_mb} MB)
+        </a>
+        ${safeSrtUrl ? `<a href="${safeSrtUrl}" download class="btn-secondary" style="justify-content: center; text-decoration: none; font-size: 0.8rem;"><i class="fa-solid fa-file-lines"></i> Download SRT</a>` : ""}
+        <button type="button" id="btnModalDeleteShort" class="btn-secondary" style="justify-content: center; font-size: 0.8rem; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.4);">
+          <i class="fa-solid fa-trash-can"></i> Delete Short
+        </button>
+      `;
+      const delBtn = document.getElementById("btnModalDeleteShort");
+      if (delBtn) {
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Delete "${s.filename}" permanently?`)) return;
+          delBtn.disabled = true;
+          delBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting...';
+          try {
+            const delRes = await fetch(`/api/rendered-shorts/${encodeURIComponent(s.filename)}`, { method: "DELETE" });
+            const delData = await delRes.json();
+            if (delData.success) {
+              closeArchiveModal();
+              await loadRenderedLibrary();
+            } else {
+              alert("Failed to delete: " + (delData.error || "Unknown error"));
+              delBtn.disabled = false;
+            }
+          } catch (err) {
+            alert("Delete error: " + err.message);
+            delBtn.disabled = false;
+          }
+        });
+      }
+    }
+
+    if (archiveModalDetails) {
+      const copyBtn = (txt) => `<button type="button" class="btn-secondary btn-sm btn-copy-modal" data-copy="${escapeHtml(txt)}" style="padding: 2px 8px; font-size: 0.72rem;"><i class="fa-regular fa-copy"></i> Copy</button>`;
+      let html = `<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;">
+        <span><strong>File:</strong> ${safeFilename}</span>
+        ${meta.duration ? `<span>&bull; <strong>Duration:</strong> ${meta.duration}s</span>` : ""}
+        ${meta.layout_mode ? `<span>&bull; <strong>Layout:</strong> ${escapeHtml(meta.layout_mode)}</span>` : ""}
+        ${meta.style_preset ? `<span>&bull; <strong>Preset:</strong> ${escapeHtml(meta.style_preset)}</span>` : ""}
+        ${meta.virality_score != null ? `<span>&bull; <strong>Score:</strong> ${meta.virality_score}/100</span>` : ""}
+      </div>`;
+
+      if (meta.top_hook_banner) {
+        html += `<div><strong>Top Hook Headline:</strong> ${copyBtn(meta.top_hook_banner)}<div style="color:#FFD700;font-weight:700;margin-top:3px;">${escapeHtml(meta.top_hook_banner)}</div></div>`;
+      }
+      if (meta.badge_text) {
+        html += `<div><strong>Source Attribution:</strong> <span style="color:var(--text-muted);">${escapeHtml(meta.badge_text)}</span></div>`;
+      }
+      let kitHtml = "";
+      if (meta.verify_before_publishing) {
+        kitHtml += `<div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#fbbf24;padding:8px 10px;border-radius:6px;font-size:0.78rem;"><strong><i class="fa-solid fa-triangle-exclamation"></i> Verify before publishing:</strong> ${escapeHtml(meta.verify_reason || "")}</div>`;
+      }
+      if (meta.title_options && meta.title_options.length) {
+        kitHtml += `<div><strong>Title Options:</strong><ul style="margin:4px 0 0 16px;padding:0;">${meta.title_options.map(t => `<li style="margin-bottom:4px;">${escapeHtml(t)} ${copyBtn(t)}</li>`).join("")}</ul></div>`;
+      }
+      if (meta.description) {
+        kitHtml += `<div><strong>Description:</strong> ${copyBtn(meta.description)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(meta.description)}</div></div>`;
+      }
+      if (meta.hashtags && meta.hashtags.length) {
+        const hs = meta.hashtags.join(" ");
+        kitHtml += `<div><strong>Hashtags:</strong> ${copyBtn(hs)}<div style="color:#60a5fa;margin-top:3px;">${escapeHtml(hs)}</div></div>`;
+      }
+      if (meta.tags && meta.tags.length) {
+        const tg = meta.tags.join(", ");
+        kitHtml += `<div><strong>Tags:</strong> ${copyBtn(tg)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(tg)}</div></div>`;
+      }
+      if (meta.pinned_comment) {
+        kitHtml += `<div><strong>Pinned Comment:</strong> ${copyBtn(meta.pinned_comment)}<div style="color:var(--text-muted);margin-top:3px;">${escapeHtml(meta.pinned_comment)}</div></div>`;
+      }
+      if (meta.music_mood) {
+        kitHtml += `<div><strong>Music Mood:</strong> <span style="color:var(--text-muted);">${escapeHtml(meta.music_mood)}</span></div>`;
+      }
+      if (meta.broll && meta.broll.length) {
+        kitHtml += `<div><strong>B-Roll Ideas:</strong><ul style="margin:4px 0 0 16px;padding:0;color:var(--text-muted);">${meta.broll.map(b => `<li>[#${b.segment_id}] ${escapeHtml(b.idea || "")}</li>`).join("")}</ul></div>`;
+      }
+      if (meta.edit_notes && meta.edit_notes.length) {
+        kitHtml += `<div><strong>Edit Notes:</strong><ul style="margin:4px 0 0 16px;padding:0;color:var(--text-muted);">${meta.edit_notes.map(n => `<li>[#${n.segment_id}] ${escapeHtml(n.note || "")}</li>`).join("")}</ul></div>`;
+      }
+      if (!kitHtml) {
+        kitHtml = `<div style="color:var(--text-muted);">Older export — full publishing &amp; production metadata is saved automatically for all newly rendered shorts.</div>`;
+      }
+
+      html += `
+        <div class="subtitles-editor-card" style="margin: 0;">
+          <div class="section-title">
+            <i class="fa-solid fa-rocket" style="color: var(--tertiary);"></i>
+            <span>Publishing &amp; production kit</span>
+          </div>
+          <div style="font-size: 0.82rem; display: flex; flex-direction: column; gap: 10px;">
+            ${kitHtml}
+          </div>
+        </div>
+      `;
+
+      archiveModalDetails.innerHTML = html;
+      archiveModalDetails.querySelectorAll(".btn-copy-modal").forEach(btn => {
+        btn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(btn.getAttribute("data-copy") || "");
+          btn.innerHTML = '<i class="fa-solid fa-check"></i> Copied';
+          setTimeout(() => { btn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy'; }, 1500);
+        });
+      });
+    }
+
+    archiveDetailModal.classList.add("active");
   }
 
   if (btnRefreshLibrary) btnRefreshLibrary.addEventListener("click", loadRenderedLibrary);

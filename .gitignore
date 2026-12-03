@@ -45,4 +45,5 @@ app/uploads/cookies*.txt
 tests/fixtures/*.mp4
 .DS_Store
 *.DS_Store
+app/models/ggml-*.bin
 

@@ -6,9 +6,12 @@ Subtitling, and 9:16 Video Rendering.
 
 import os
 import sys
+import json
 import uuid
 import re
 import time
+import subprocess
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any
@@ -22,8 +25,8 @@ if WORKSPACE_DIR not in sys.path:
 load_dotenv()
 
 from app.backend.youtube_downloader import YouTubeDownloader
-from app.backend.retention_analyzer import RetentionAnalyzer
-from app.backend.transcriber import transcribe
+from app.backend.retention_analyzer import RetentionAnalyzer, PROMPT_FILE_PATH
+from app.backend.transcriber import transcribe, fill_subtitle_gaps
 from app.backend.tanglish_engine import (
     detect_script,
     telugu_to_tanglish,
@@ -150,6 +153,14 @@ def save_cookies():
     if not cookies_content:
         return jsonify({"success": False, "error": "No cookies content provided"}), 400
 
+    lines = [ln.strip() for ln in cookies_content.splitlines() if ln.strip()]
+    has_tab_cookie = any(not ln.startswith("#") and "\t" in ln and len(ln.split("\t")) >= 6 for ln in lines)
+    if not has_tab_cookie:
+        return jsonify({
+            "success": False,
+            "error": "Invalid format: This is not a Netscape cookies.txt file (do not paste your email/password). Please export cookies from YouTube using a browser extension like 'Get cookies.txt LOCALLY'."
+        }), 400
+
     cookie_path = os.path.join(UPLOAD_DIR, "cookies.txt")
     fd = os.open(cookie_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with open(fd, "w", encoding="utf-8") as f:
@@ -190,6 +201,25 @@ def save_settings():
     return jsonify({"success": True, "has_gemini_api_key": bool(api_key)})
 
 
+@app.route("/api/prompt", methods=["GET", "POST"])
+def manage_gemini_prompt():
+    if request.method == "GET":
+        content = ""
+        if os.path.exists(PROMPT_FILE_PATH):
+            with open(PROMPT_FILE_PATH, "r", encoding="utf-8") as f:
+                content = f.read()
+        return jsonify({"success": True, "prompt": content, "path": PROMPT_FILE_PATH})
+
+    data = request.json or {}
+    new_prompt = data.get("prompt", "")
+    if not isinstance(new_prompt, str) or not new_prompt.strip():
+        return jsonify({"success": False, "error": "Prompt content cannot be empty"}), 400
+    os.makedirs(os.path.dirname(PROMPT_FILE_PATH), exist_ok=True)
+    with open(PROMPT_FILE_PATH, "w", encoding="utf-8") as f:
+        f.write(new_prompt)
+    return jsonify({"success": True, "message": "Clip selector prompt updated successfully", "path": PROMPT_FILE_PATH})
+
+
 @app.route("/api/sample-videos", methods=["GET"])
 def get_sample_videos():
     samples = []
@@ -221,17 +251,106 @@ def get_rendered_shorts():
             if f.endswith(".mp4"):
                 full_path = os.path.join(OUTPUT_DIR, f)
                 size_mb = round(os.path.getsize(full_path) / (1024 * 1024), 2)
-                srt_file = os.path.splitext(f)[0] + ".srt"
+                base_name = os.path.splitext(f)[0]
+                srt_file = base_name + ".srt"
+                meta_file = base_name + ".meta.json"
                 has_srt = os.path.exists(os.path.join(OUTPUT_DIR, srt_file))
+                meta_path = os.path.join(OUTPUT_DIR, meta_file)
+                meta = {}
+                if os.path.exists(meta_path):
+                    try:
+                        with open(meta_path, "r", encoding="utf-8") as mf:
+                            meta = json.load(mf)
+                    except Exception:
+                        meta = {}
+                display_title = (
+                    (meta.get("title_options") or [None])[0]
+                    or meta.get("top_hook_banner")
+                    or f.replace("Clip_", "Clip ").replace("_", " ").replace(".mp4", "")
+                )
                 shorts.append({
                     "filename": f,
-                    "title": f.replace("Clip_", "Clip ").replace("_", " ").replace(".mp4", ""),
+                    "title": display_title,
                     "size_mb": size_mb,
                     "video_url": f"/api/download/{f}",
                     "srt_url": f"/api/download/{srt_file}" if has_srt else None,
-                    "created_at": os.path.getmtime(full_path)
+                    "created_at": max(os.path.getmtime(full_path), os.path.getctime(full_path)),
+                    "meta": meta
                 })
+    shorts.sort(key=lambda x: x["created_at"], reverse=True)
     return jsonify({"shorts": shorts})
+
+
+@app.route("/api/rendered-shorts/bulk-delete", methods=["POST"])
+def bulk_delete_rendered_shorts():
+    """Deletes multiple exported short MP4s and their companion files from OUTPUT_DIR."""
+    data = request.json or {}
+    filenames = data.get("filenames", [])
+    if not isinstance(filenames, list) or not filenames:
+        return jsonify({"success": False, "error": "No filenames provided"}), 400
+
+    output_dir_abs = os.path.abspath(OUTPUT_DIR)
+    deleted = []
+    for fname in filenames:
+        safe_name = os.path.basename(str(fname))
+        if not safe_name.endswith(".mp4") or safe_name.startswith("."):
+            continue
+        target_path = os.path.abspath(os.path.join(OUTPUT_DIR, safe_name))
+        if not target_path.startswith(output_dir_abs) or not os.path.exists(target_path):
+            continue
+        try:
+            os.remove(target_path)
+            for ext in (".srt", ".meta.json"):
+                side_path = os.path.join(OUTPUT_DIR, os.path.splitext(safe_name)[0] + ext)
+                if os.path.exists(side_path):
+                    os.remove(side_path)
+            deleted.append(safe_name)
+        except Exception:
+            pass
+
+    return jsonify({"success": True, "deleted_count": len(deleted), "deleted": deleted})
+
+
+@app.route("/api/rendered-shorts/bulk-download", methods=["POST"])
+def bulk_download_rendered_shorts():
+    """Bundles multiple selected exported MP4s (+ SRTs) into a single ZIP download."""
+    import zipfile
+    import tempfile
+
+    data = request.json or {}
+    filenames = data.get("filenames", [])
+    if not isinstance(filenames, list) or not filenames:
+        return jsonify({"success": False, "error": "No filenames provided"}), 400
+
+    output_dir_abs = os.path.abspath(OUTPUT_DIR)
+    valid_files = []
+    for fname in filenames:
+        safe_name = os.path.basename(str(fname))
+        if not safe_name.endswith(".mp4") or safe_name.startswith("."):
+            continue
+        target_path = os.path.abspath(os.path.join(OUTPUT_DIR, safe_name))
+        if target_path.startswith(output_dir_abs) and os.path.exists(target_path):
+            valid_files.append((safe_name, target_path))
+
+    if not valid_files:
+        return jsonify({"success": False, "error": "No valid MP4 files found"}), 404
+
+    tmp_zip = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+    tmp_zip.close()
+    with zipfile.ZipFile(tmp_zip.name, "w", compression=zipfile.ZIP_STORED) as zf:
+        for safe_name, target_path in valid_files:
+            zf.write(target_path, arcname=safe_name)
+            srt_name = os.path.splitext(safe_name)[0] + ".srt"
+            srt_path = os.path.join(OUTPUT_DIR, srt_name)
+            if os.path.exists(srt_path):
+                zf.write(srt_path, arcname=srt_name)
+
+    return send_file(
+        tmp_zip.name,
+        as_attachment=True,
+        download_name="cutline_shorts_bundle.zip",
+        mimetype="application/zip"
+    )
 
 
 @app.route("/api/rendered-shorts/<path:filename>", methods=["DELETE"])
@@ -251,13 +370,13 @@ def delete_rendered_short(filename: str):
 
     try:
         os.remove(target_path)
-        srt_file = os.path.splitext(safe_name)[0] + ".srt"
-        srt_path = os.path.join(OUTPUT_DIR, srt_file)
-        if os.path.exists(srt_path):
-            try:
-                os.remove(srt_path)
-            except Exception:
-                pass
+        for ext in (".srt", ".meta.json"):
+            side_path = os.path.join(OUTPUT_DIR, os.path.splitext(safe_name)[0] + ext)
+            if os.path.exists(side_path):
+                try:
+                    os.remove(side_path)
+                except Exception:
+                    pass
         return jsonify({"success": True, "message": f"Successfully deleted {safe_name}"})
     except Exception as e:
         return jsonify({"success": False, "error": f"Failed to delete file: {str(e)}"}), 500
@@ -301,7 +420,8 @@ def analyze_url():
         video_description=info.get("description", ""),
         video_id=info.get("id", ""),
         target_max_duration=target_duration,
-        caption_mode=caption_mode
+        caption_mode=caption_mode,
+        channel_name=info.get("channel", "")
     )
 
     return jsonify({
@@ -316,6 +436,72 @@ def analyze_url():
             "has_captions": len(subs) > 0
         },
         "raw_subtitles_count": len(subs),
+        "clips": clips
+    })
+
+
+@app.route("/api/import-gemini-json", methods=["POST"])
+def import_gemini_json():
+    data = request.json or {}
+    raw_json = data.get("gemini_json")
+    url = (data.get("url") or "").strip()
+    caption_mode = data.get("caption_mode", "native")
+
+    if isinstance(raw_json, str):
+        try:
+            raw_json = json.loads(raw_json)
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Invalid JSON format: {e}"}), 400
+
+    if not isinstance(raw_json, dict) or not isinstance(raw_json.get("clips"), list):
+        return jsonify({"success": False, "error": "JSON must be an object containing a 'clips' array"}), 400
+
+    video_info = {
+        "id": "custom_json",
+        "title": raw_json.get("video_title", "Imported Gemini Analysis"),
+        "duration": 0.0,
+        "thumbnail": "",
+        "channel": raw_json.get("channel_name", "inspirewithsai"),
+        "url": url or None,
+        "has_captions": False
+    }
+    subs = []
+
+    if url:
+        info = downloader.extract_info(url)
+        if info.get("success"):
+            video_info = {
+                "id": info.get("id"),
+                "title": raw_json.get("video_title") or info.get("title"),
+                "duration": info.get("duration", 0.0),
+                "thumbnail": info.get("thumbnail", ""),
+                "channel": raw_json.get("channel_name") or info.get("channel", ""),
+                "url": url,
+                "has_captions": True
+            }
+            subs = downloader.fetch_subtitles(url)
+            video_info["has_captions"] = len(subs) > 0
+
+    analyzer = get_retention_analyzer()
+    lang_str = (raw_json.get("transcript_language") or "Telugu").lower()
+    lang = "ta" if "tamil" in lang_str else ("en" if "english" in lang_str else "te")
+    clips = analyzer.format_gemini_items(
+        raw_items=raw_json["clips"],
+        transcript_segments=subs,
+        video_duration=float(video_info.get("duration") or 0.0),
+        video_title=video_info.get("title", ""),
+        channel_name=video_info.get("channel", ""),
+        max_duration=45.0,
+        caption_mode=caption_mode,
+        lang=lang
+    )
+
+    return jsonify({
+        "success": True,
+        "video_info": video_info,
+        "raw_subtitles_count": len(subs),
+        "coverage_note": raw_json.get("coverage_note", ""),
+        "best_clip_to_upload_first": raw_json.get("best_clip_to_upload_first"),
         "clips": clips
     })
 
@@ -399,7 +585,7 @@ def convert_tanglish():
     if subtitles is None or not isinstance(subtitles, list):
         return jsonify({"success": False, "error": "Missing or invalid 'subtitles' array"}), 400
 
-    caption_mode = data.get("caption_mode", "roman")
+    caption_mode = data.get("caption_mode", "native")
     max_words = int(data.get("max_words_per_screen", 5))
 
     optimized = optimize_subtitle_segments_for_shorts(
@@ -408,6 +594,106 @@ def convert_tanglish():
         caption_mode=caption_mode
     )
     return jsonify({"success": True, "subtitles": optimized})
+
+
+def _extract_clip_audio_mp3(video_path: str, start_time: float, end_time: float) -> str:
+    """Extract clip audio slice to a temporary 16kHz mono MP3 for Gemini audio transcription."""
+    dur = max(0.5, float(end_time) - float(start_time))
+    fd, out_mp3 = tempfile.mkstemp(prefix="cutline_audio_", suffix=".mp3")
+    os.close(fd)
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", str(max(0.0, float(start_time))),
+        "-t", str(dur),
+        "-i", video_path,
+        "-vn", "-acodec", "libmp3lame", "-ar", "16000", "-ac", "1", "-b:a", "64k",
+        out_mp3,
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0 or not os.path.exists(out_mp3) or os.path.getsize(out_mp3) == 0:
+        if os.path.exists(out_mp3):
+            os.remove(out_mp3)
+        raise RuntimeError("Failed to extract audio slice with ffmpeg")
+    return out_mp3
+
+
+@app.route("/api/transcribe-clip-audio", methods=["POST"])
+def transcribe_clip_audio():
+    data = request.json or {}
+    url = (data.get("url") or "").strip()
+    filename = (data.get("filename") or "").strip()
+    try:
+        start_time = float(data.get("start_time", 0.0))
+        end_time = float(data.get("end_time", 0.0))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Invalid start_time or end_time"}), 400
+
+    if end_time <= start_time:
+        return jsonify({"success": False, "error": "end_time must be greater than start_time"}), 400
+
+    analyzer = get_retention_analyzer()
+    if not analyzer.api_key:
+        return jsonify({
+            "success": False,
+            "error": "Google Gemini API key is not configured in Settings. Please save your Gemini API key in Settings first."
+        }), 400
+
+    video_path = None
+    if filename:
+        safe_name = os.path.basename(filename)
+        cand = os.path.realpath(os.path.join(UPLOAD_DIR, safe_name))
+        if cand.startswith(os.path.realpath(UPLOAD_DIR) + os.sep) and os.path.exists(cand):
+            video_path = cand
+    if not video_path and url:
+        video_id_m = re.search(r'(?:v=|\/shorts\/|youtu\.be\/|embed\/)([a-zA-Z0-9_-]{11})', url)
+        if video_id_m:
+            cached_vid = os.path.join(UPLOAD_DIR, f"{video_id_m.group(1)}.mp4")
+            if os.path.exists(cached_vid):
+                video_path = cached_vid
+        if not video_path:
+            video_path = downloader.download_video(url)
+
+    if not video_path or not os.path.exists(video_path):
+        return jsonify({"success": False, "error": "Could not resolve video file for audio transcription"}), 404
+
+    mp3_path = None
+    try:
+        mp3_path = _extract_clip_audio_mp3(video_path, start_time, end_time)
+        gemini_subs = analyzer.transcribe_clip_audio_with_gemini(mp3_path, end_time - start_time)
+        if not gemini_subs:
+            return jsonify({"success": False, "error": "Gemini did not return any speech segments for this clip"}), 500
+        optimized = optimize_subtitle_segments_for_shorts(
+            gemini_subs,
+            max_words_per_screen=5,
+            caption_mode="native"
+        )
+        return jsonify({"success": True, "subtitles": optimized})
+    finally:
+        if mp3_path and os.path.exists(mp3_path):
+            try:
+                os.remove(mp3_path)
+            except Exception:
+                pass
+
+
+@app.route("/api/generate-hook", methods=["POST"])
+def generate_hook():
+    data = request.json or {}
+    subtitles = data.get("subtitles", [])
+    video_title = data.get("video_title", "")
+    clip_text = " ".join([str(s.get("text", "")).strip() for s in subtitles if isinstance(s, dict)]).strip()
+    if not clip_text:
+        return jsonify({"success": False, "error": "No transcript text available for this clip"}), 400
+
+    analyzer = get_retention_analyzer()
+    if not analyzer.api_key:
+        return jsonify({"success": False, "error": "Google Gemini API key is not configured in Settings"}), 400
+
+    lang = analyzer._detect_dominant_lang(subtitles, video_title)
+    hook = analyzer.generate_hook_with_gemini(clip_text, video_title=video_title, lang=lang)
+    if not hook:
+        return jsonify({"success": False, "error": "Gemini could not generate a hook for this transcript"}), 500
+    return jsonify({"success": True, "hook_text": hook})
 
 
 @app.route("/api/render-short", methods=["POST"])
@@ -454,9 +740,9 @@ def render_short():
                 sub["words"] = trans.split()
 
     # R5: Validate layout & preset
-    layout_mode = data.get("layout_mode", "blur_bg")
-    if layout_mode not in ("blur_bg", "center_crop", "black_bg"):
-        return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: blur_bg, center_crop, black_bg"}), 400
+    layout_mode = data.get("layout_mode", "square_black")
+    if layout_mode not in ("square_black", "blur_bg", "center_crop", "black_bg"):
+        return jsonify({"success": False, "error": f"Invalid layout_mode '{layout_mode}'. Allowed: square_black, blur_bg, center_crop, black_bg"}), 400
 
     style_preset = data.get("style_preset", "inspire_gold")
     allowed_presets = (
@@ -545,21 +831,86 @@ def render_short():
                     TASKS[task_id]["progress"] = p
                     TASKS[task_id]["message"] = msg
 
+            active_subtitles = subtitles
+            if caption_mode != "roman" and not data.get("gemini_audio_synced"):
+                all_sub_text = " ".join(str(s.get("text", "")) for s in (subtitles or []) if isinstance(s, dict))
+                has_telugu = any("\u0c00" <= c <= "\u0c7f" for c in all_sub_text)
+                analyzer = get_retention_analyzer()
+                if not has_telugu and analyzer.api_key:
+                    update_progress(10, "Transcribing clip audio with Gemini (Telugu + English)...")
+                    mp3_path = None
+                    try:
+                        mp3_path = _extract_clip_audio_mp3(resolved_video_path, start_time, end_time)
+                        gemini_subs = analyzer.transcribe_clip_audio_with_gemini(mp3_path, end_time - start_time)
+                        if gemini_subs:
+                            active_subtitles = optimize_subtitle_segments_for_shorts(
+                                gemini_subs,
+                                max_words_per_screen=5,
+                                caption_mode="native"
+                            )
+                    except Exception as ge:
+                        print(f"[RenderWorker] Gemini audio transcription fallback notice: {ge}")
+                    finally:
+                        if mp3_path and os.path.exists(mp3_path):
+                            try:
+                                os.remove(mp3_path)
+                            except Exception:
+                                pass
+
+            update_progress(12, "Checking & transcribing any missing speech (Telugu/English)...")
+            filled_subtitles = fill_subtitle_gaps(
+                video_path=resolved_video_path,
+                start_time=start_time,
+                end_time=end_time,
+                subtitles=active_subtitles,
+                min_gap_sec=1.8,
+                caption_mode=caption_mode or "native"
+            )
+
             out_filename = f"short_{task_id[:8]}.mp4"
             crop_focus = data.get("crop_focus")
+            on_screen_text = data.get("on_screen_text") or []
+            emphasis_words = data.get("emphasis_words") or []
+            english_font = data.get("english_font", "arial_black")
+            if english_font not in ("arial_black", "futura", "helvetica_neue", "avenir_next", "sf_rounded", "noto_bold"):
+                english_font = "arial_black"
             render_res = renderer.render_short_video(
                 input_video_path=resolved_video_path,
                 start_time=start_time,
                 end_time=end_time,
                 top_hook_banner=top_hook_banner,
                 badge_text=badge_text,
-                subtitles=subtitles,
+                subtitles=filled_subtitles,
                 layout_mode=layout_mode,
                 style_preset=style_preset,
                 output_filename=out_filename,
                 progress_callback=update_progress,
-                crop_focus=crop_focus
+                crop_focus=crop_focus,
+                on_screen_text=on_screen_text,
+                emphasis_words=emphasis_words,
+                english_font=english_font
             )
+
+            # Save companion metadata sidecar for Archive Full Details modal
+            try:
+                meta_payload = dict(data.get("clip_metadata") or {})
+                meta_payload.update({
+                    "top_hook_banner": top_hook_banner,
+                    "badge_text": badge_text,
+                    "layout_mode": layout_mode,
+                    "style_preset": style_preset,
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "duration": round(end_time - start_time, 2),
+                    "on_screen_text": on_screen_text,
+                    "emphasis_words": emphasis_words,
+                    "subtitles": filled_subtitles,
+                })
+                meta_path = os.path.join(OUTPUT_DIR, os.path.splitext(out_filename)[0] + ".meta.json")
+                with open(meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(meta_payload, mf, ensure_ascii=False, indent=2)
+            except Exception as me:
+                print(f"[Archive] Failed to save metadata sidecar: {me}")
 
             with tasks_lock:
                 TASKS[task_id]["status"] = "done"

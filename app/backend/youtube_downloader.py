@@ -17,6 +17,18 @@ class YouTubeDownloader:
         self.download_dir = os.path.abspath(download_dir)
         os.makedirs(self.download_dir, exist_ok=True)
 
+    def _is_valid_netscape_cookies(self, path: str) -> bool:
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                lines = [ln.strip() for ln in f.readlines() if ln.strip()]
+            if not lines:
+                return False
+            has_header = any("Netscape HTTP Cookie File" in ln or "HTTP Cookie File" in ln for ln in lines[:5])
+            has_tab_cookie = any(not ln.startswith("#") and "\t" in ln and len(ln.split("\t")) >= 6 for ln in lines)
+            return has_tab_cookie or (has_header and len(lines) > 1)
+        except Exception:
+            return False
+
     def get_cookie_file(self) -> Optional[str]:
         """Check for user-provided Netscape cookies.txt in common locations."""
         candidates = [
@@ -27,7 +39,7 @@ class YouTubeDownloader:
             os.path.expanduser("~/.config/yt-dlp/cookies.txt")
         ]
         for c in candidates:
-            if os.path.exists(c) and os.path.getsize(c) > 10:
+            if os.path.exists(c) and os.path.getsize(c) > 10 and self._is_valid_netscape_cookies(c):
                 return os.path.abspath(c)
         return None
 
@@ -380,8 +392,8 @@ class YouTubeDownloader:
 
         cookie_file = self.get_cookie_file()
         ydl_opts = {
-            'format': 'bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-            'extractor_args': {'youtube': {'player_client': ['android', 'mweb', 'web']}},
+            'format': 'bestvideo[height<=1440]+bestaudio/best[height<=1440]/bestvideo+bestaudio/best',
+            'format_sort': ['res:1440', 'fps', 'vcodec:h264', 'acodec:m4a'],
             'outtmpl': out_path,
             'quiet': False,
             'merge_output_format': 'mp4',
@@ -390,12 +402,49 @@ class YouTubeDownloader:
         if cookie_file:
             ydl_opts['cookiefile'] = cookie_file
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([url])
+        except Exception as e:
+            err_str = str(e)
+            if "Sign in to confirm" in err_str or "not a bot" in err_str:
+                raise RuntimeError(
+                    "YouTube blocked the video download with a bot check ('Sign in to confirm you're not a bot'). "
+                    "To fix this: (1) Export your YouTube cookies as Netscape format and save the file to "
+                    "`app/cookies.txt` (or `app/uploads/cookies.txt`), OR (2) Download the MP4 manually and "
+                    "use the 'Upload Video' tab in Cutline Studio."
+                )
+            if "Requested format is not available" in err_str:
+                fallback_opts = {
+                    'format': 'bestvideo+bestaudio/best',
+                    'outtmpl': out_path,
+                    'quiet': False,
+                    'merge_output_format': 'mp4',
+                    'no_warnings': True
+                }
+                if cookie_file:
+                    fallback_opts['cookiefile'] = cookie_file
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    ydl.download([url])
+            else:
+                raise
 
         if not os.path.exists(out_path):
             if os.path.exists(out_path + ".mp4"):
-                return out_path + ".mp4"
-            raise FileNotFoundError(f"Downloaded video not found at {out_path}")
+                out_path = out_path + ".mp4"
+            else:
+                raise FileNotFoundError(f"Downloaded video not found at {out_path}")
+
+        # Cache a copy under <video_id>.mp4 for instant future clip exports
+        if video_id:
+            cached_vid = os.path.join(self.download_dir, f"{video_id}.mp4")
+            if not os.path.exists(cached_vid) and os.path.abspath(out_path) != os.path.abspath(cached_vid):
+                try:
+                    os.link(out_path, cached_vid)
+                except Exception:
+                    try:
+                        shutil.copyfile(out_path, cached_vid)
+                    except Exception:
+                        pass
 
         return os.path.abspath(out_path)

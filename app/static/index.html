@@ -60,6 +60,7 @@
       <div class="input-tabs">
         <button class="tab-btn active" data-tab="youtube"><i class="fa-brands fa-youtube"></i> YouTube URL</button>
         <button class="tab-btn" data-tab="upload"><i class="fa-solid fa-arrow-up-from-bracket"></i> Upload Video</button>
+        <button class="tab-btn" data-tab="gemini_json"><i class="fa-solid fa-code"></i> Paste Gemini JSON</button>
         <button class="tab-btn" data-tab="demo"><i class="fa-solid fa-sparkles"></i> Instant Demo</button>
       </div>
 
@@ -68,7 +69,7 @@
         <div class="url-input-group">
           <div class="url-input-wrapper">
             <i class="fa-brands fa-youtube url-icon"></i>
-            <input type="text" id="youtubeUrlInput" class="url-input" placeholder="Paste YouTube Video URL (e.g., https://www.youtube.com/watch?v=BQO7qvAxLxg)" value="https://www.youtube.com/watch?v=BQO7qvAxLxg">
+            <input type="text" id="youtubeUrlInput" class="url-input" placeholder="Paste YouTube Video URL (e.g., https://www.youtube.com/watch?v=...)" value="" autocomplete="off">
           </div>
           <button class="btn-primary" id="btnAnalyzeUrl">
             <i class="fa-solid fa-wand-magic-sparkles"></i> Generate 9:16 clips
@@ -89,7 +90,20 @@
         </div>
       </div>
 
-      <!-- Tab 3: Instant Demo -->
+      <!-- Tab 3: Paste Gemini JSON -->
+      <div id="tabGeminiJson" class="tab-content" style="display: none;">
+        <div class="form-group" style="margin-bottom: 10px;">
+          <input type="text" id="geminiJsonUrlInput" class="form-input" placeholder="YouTube Video URL (e.g., https://youtu.be/X8a0NYw5sOU)">
+        </div>
+        <div class="form-group" style="margin-bottom: 10px;">
+          <textarea id="geminiJsonTextarea" class="form-input mono-val" rows="4" placeholder='Paste Gemini clip selector JSON here ({"video_title": "...", "clips": [...]})' style="font-size: 0.78rem;"></textarea>
+        </div>
+        <button class="btn-primary" id="btnImportGeminiJson">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> Load clips from Gemini JSON
+        </button>
+      </div>
+
+      <!-- Tab 4: Instant Demo -->
       <div id="tabDemo" class="tab-content" style="display: none;">
         <p class="demo-description">
           Test the automated clipping pipeline with local video footage to preview 30–40s viral framing, font rendering, and Tanglish subtitle bursts.
@@ -117,31 +131,14 @@
             <i class="fa-solid fa-crop"></i> Vertical format:
           </label>
           <select id="layoutSelect" class="select-custom">
-            <option value="blur_bg" selected>Blurred background fill (1080×1920)</option>
+            <option value="square_black" selected>Reels Square + Black BG (Reference Style)</option>
+            <option value="blur_bg">Blurred background fill (1080×1920)</option>
             <option value="center_crop">Direct 9:16 speaker-centered crop</option>
             <option value="black_bg">Solid clean black background (1080×1920)</option>
           </select>
         </div>
-
-        <div class="setting-item">
-          <label class="setting-label" for="captionModeSelect">
-            <i class="fa-solid fa-language"></i> Caption script:
-          </label>
-          <select id="captionModeSelect" class="select-custom">
-            <option value="native" selected>Native Script (Telugu/Tamil)</option>
-            <option value="roman">Romanized (Tanglish/Latin)</option>
-            <option value="mixed">Mixed (Native + English)</option>
-          </select>
-        </div>
       </div>
 
-      <!-- Sample Clip Link -->
-      <div class="sample-bar">
-        <span class="sample-bar-label"><i class="fa-solid fa-lightbulb"></i> Recommended test:</span>
-        <button type="button" class="sample-chip" id="sampleChipLocal">
-          <i class="fa-solid fa-film"></i> Dr. Naresh Babu — Spine Surgeon Interview
-        </button>
-      </div>
     </section>
 
     <!-- Step 2: Discovered Clips Review Grid (Max 1280px) -->
@@ -195,18 +192,21 @@
 
             <!-- Live Overlays inside 9:16 stage -->
             <div class="phone-overlay-container">
-              <!-- Top Hook Banner Mock -->
+              <!-- Top Hook Banner Mock (Clean 2-line Yellow/White + Source) -->
               <div class="mock-top-banner" id="mockTopBanner">
-                <div class="mock-badge" id="mockBadgeText">💡 PRO SECRET</div>
                 <div class="mock-banner-text" id="mockBannerTitle">🔥 MUST WATCH TILL END!</div>
+                <div class="mock-badge" id="mockBadgeText">source: @inspirewithsai</div>
               </div>
 
-              <!-- Subtitle Mock Card -->
+              <!-- Subtitle Mock Card (Clean Outlined Text) -->
               <div class="mock-subtitles-card" id="mockSubCard">
                 <div class="mock-sub-text" id="mockSubText">
-                  <span class="word-highlight">Vanakkam</span> nanbargalae! Indha video-la...
+                  <span class="word-highlight">Vanakkam</span> nanbargalae!
                 </div>
               </div>
+
+              <!-- Channel Watermark Mock -->
+              <div class="mock-watermark" id="mockWatermark">@INSPIREWITHSAI</div>
             </div>
           </div>
           <div class="stage-footer-label">
@@ -225,13 +225,18 @@
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="inputHookTitle">Top hook headline text:</label>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <label class="form-label" for="inputHookTitle" style="margin-bottom: 0;">Top hook headline text:</label>
+                <button type="button" class="btn-secondary btn-sm" id="btnAiGenerateHook" style="padding: 3px 10px; font-size: 0.74rem;">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i> AI Hook (Gemini)
+                </button>
+              </div>
               <input type="text" id="inputHookTitle" class="form-input" value="🔥 99% PEOPLE DON'T KNOW THIS!">
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="inputBadgeText">Badge pill text:</label>
-              <input type="text" id="inputBadgeText" class="form-input" value="💡 PRO SECRET">
+              <label class="form-label" for="inputBadgeText">Source attribution (e.g. source: @Channel):</label>
+              <input type="text" id="inputBadgeText" class="form-input" value="source: @inspirewithsai" placeholder="source: @ChannelName">
             </div>
 
             <div class="form-group">
@@ -274,22 +279,66 @@
               </div>
               <div style="display:flex;gap:6px;align-items:center;">
                 <div class="script-toggle-group" style="display:inline-flex;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;overflow:hidden;">
-                  <button type="button" class="btn-toggle-script active" id="btnScriptTanglish" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:var(--primary);color:#fff;">Tanglish</button>
-                  <button type="button" class="btn-toggle-script" id="btnScriptNative" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:transparent;color:var(--text-muted);">Telugu</button>
+                  <button type="button" class="btn-toggle-script active" id="btnScriptNative" title="Keep speaker's spoken language (Telugu or English)" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:var(--primary);color:#fff;">Spoken</button>
+                  <button type="button" class="btn-toggle-script" id="btnScriptTanglish" title="Convert Telugu script to Tanglish" style="padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;border:none;background:transparent;color:var(--text-muted);">Tanglish</button>
                 </div>
+                <button class="btn-secondary btn-sm" id="btnSyncGeminiAudio" title="Transcribe clip audio with Gemini (accurate Telugu + English voice sync)">
+                  <i class="fa-solid fa-waveform-lines"></i> Sync Audio
+                </button>
+                <button class="btn-secondary btn-sm" id="btnSyncEarlier" title="Shift all captions 0.2s earlier">-0.2s</button>
+                <button class="btn-secondary btn-sm" id="btnSyncLater" title="Shift all captions 0.2s later">+0.2s</button>
                 <button class="btn-secondary btn-sm" id="btnReconvertTanglish">
                   <i class="fa-solid fa-rotate"></i> Format
                 </button>
               </div>
             </div>
 
-            <p class="section-instruction">
-              Editable timestamped captions. Burst-chunked into 3–5 words with automatic non-overlapping transitions.
-            </p>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+              <p class="section-instruction" style="margin-bottom:0;">
+                Editable timestamped captions. Burst-chunked with non-overlapping transitions.
+              </p>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <label for="fontSelect" style="font-size:0.75rem;color:var(--text-muted);white-space:nowrap;">English Font:</label>
+                <select id="fontSelect" class="select-custom" style="padding:4px 8px;font-size:0.76rem;min-width:165px;">
+                  <option value="arial_black" selected>Arial Black (Bold Viral)</option>
+                  <option value="futura">Futura Bold (Geometric)</option>
+                  <option value="helvetica_neue">Helvetica Neue Bold</option>
+                  <option value="avenir_next">Avenir Next (Modern)</option>
+                  <option value="sf_rounded">SF Pro Rounded</option>
+                  <option value="noto_bold">Noto Sans Bold</option>
+                </select>
+              </div>
+            </div>
 
             <div class="sub-list" id="subtitlesList">
               <!-- Subtitle items inserted dynamically -->
             </div>
+          </div>
+
+          <!-- Timed On-Screen Callouts (Gemini on_screen_text) -->
+          <div class="subtitles-editor-card" id="onScreenTextCard" style="display: none;">
+            <div class="subtitles-table-header">
+              <div class="section-title" style="margin-bottom: 0;">
+                <i class="fa-solid fa-layer-group" style="color: var(--primary);"></i>
+                <span>On-screen callouts</span>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--text-muted);cursor:pointer;">
+                <input type="checkbox" id="chkBurnOnScreenText" checked> Burn into video
+              </label>
+            </div>
+            <p class="section-instruction">
+              Timed reinforcement lines from Gemini shown in the bottom bar without covering the speaker.
+            </p>
+            <div id="onScreenTextList" class="sub-list" style="max-height: 180px;"></div>
+          </div>
+
+          <!-- YouTube / Reels Publishing Kit (Title, Description, Hashtags, Notes) -->
+          <div class="subtitles-editor-card" id="publishingKitCard" style="display: none;">
+            <div class="section-title">
+              <i class="fa-solid fa-rocket" style="color: var(--tertiary);"></i>
+              <span>Publishing &amp; production kit</span>
+            </div>
+            <div id="publishingKitContent" style="font-size: 0.82rem; display: flex; flex-direction: column; gap: 10px;"></div>
           </div>
 
           <!-- Clip Timing Adjustment -->
@@ -369,6 +418,9 @@
           <span class="badge-counter" id="libraryCounter">0 Saved</span>
         </div>
         <div class="header-actions">
+          <button class="btn-secondary btn-sm" id="btnSelectArchive">
+            <i class="fa-regular fa-square-check"></i> Select
+          </button>
           <button class="btn-secondary btn-sm" id="btnToggleLibrary">
             <i class="fa-solid fa-chevron-down" id="libraryChevron"></i> <span id="libraryToggleText">Show archive</span>
           </button>
@@ -377,15 +429,54 @@
           </button>
         </div>
       </div>
+      <div id="archiveBulkBar" style="display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 14px; margin-bottom: 12px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px;">
+        <div style="display: flex; align-items: center; gap: 10px; font-size: 0.82rem;">
+          <strong id="archiveSelectedCount" style="color: var(--primary);">0 selected</strong>
+          <button type="button" class="btn-secondary btn-sm" id="btnArchiveSelectAll" style="padding: 3px 10px; font-size: 0.75rem;">Select All</button>
+          <button type="button" class="btn-secondary btn-sm" id="btnArchiveClearAll" style="padding: 3px 10px; font-size: 0.75rem;">Clear</button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn-primary btn-sm" id="btnBulkSaveArchive" style="padding: 5px 12px; font-size: 0.78rem;">
+            <i class="fa-solid fa-download"></i> Save Selected (ZIP)
+          </button>
+          <button type="button" class="btn-secondary btn-sm" id="btnBulkDeleteArchive" style="padding: 5px 12px; font-size: 0.78rem; color: #ff4d6d; border-color: rgba(255, 77, 109, 0.45);">
+            <i class="fa-solid fa-trash-can"></i> Delete Selected
+          </button>
+          <button type="button" class="btn-secondary btn-sm" id="btnCancelSelectArchive" style="padding: 5px 10px; font-size: 0.78rem;">Cancel</button>
+        </div>
+      </div>
       <div class="archive-description">
         Completed 1080p vertical MP4 files stored on disk from previous export jobs.
       </div>
-      <div id="libraryGrid" style="display: none; flex-direction: column; gap: 10px; width: 100%;">
-        <!-- Rendered short cards loaded via JS -->
+      <div id="libraryGrid" style="display: none; flex-wrap: wrap; gap: 12px; width: 100%; align-items: flex-start;">
+        <!-- Rendered short icon tiles loaded via JS -->
       </div>
     </section>
 
   </main>
+
+  <!-- Archive Short Full Details Modal -->
+  <div class="modal-backdrop" id="archiveDetailModal">
+    <div class="modal-box" style="max-width: 920px; width: 94%; max-height: 88vh; overflow-y: auto; padding: 24px;">
+      <div class="settings-header" style="margin-bottom: 16px;">
+        <h3 class="settings-title" id="archiveModalTitle" style="font-size: 1.05rem;">
+          <i class="fa-solid fa-film" style="color: var(--primary);"></i> Short Details &amp; Publishing Kit
+        </h3>
+        <button id="btnCloseArchiveModal" class="btn-close-icon" title="Close">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div style="display: grid; grid-template-columns: 270px 1fr; gap: 20px; align-items: start;">
+        <div>
+          <div style="width: 100%; aspect-ratio: 9/16; background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); margin-bottom: 12px;">
+            <video id="archiveModalVideo" controls playsinline style="width: 100%; height: 100%; object-fit: cover;"></video>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;" id="archiveModalActions"></div>
+        </div>
+        <div id="archiveModalDetails" style="display: flex; flex-direction: column; gap: 12px; font-size: 0.84rem;"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Progress Modal Dialog -->
   <div class="modal-backdrop" id="progressModal">
@@ -442,6 +533,20 @@
           <input type="file" id="cookiesFileInput" accept=".txt" class="form-input" style="padding: 6px; font-size: 0.8rem;">
         </div>
         <textarea id="cookiesTextInput" class="form-input mono-val" rows="3" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;...&#9;LOGIN_INFO&#9;..." style="font-size: 0.78rem;"></textarea>
+      </div>
+
+      <!-- Editable Gemini Clip Selector Prompt -->
+      <div class="form-group" style="margin-top: 20px; border-top: 1px solid var(--outline-variant); padding-top: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <label class="form-label" for="inputGeminiPrompt" style="margin-bottom: 0;">
+            <i class="fa-solid fa-wand-magic-sparkles" style="color: var(--primary);"></i> Gemini Clip Selector Prompt
+          </label>
+          <span style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);">app/prompts/clip_selector_system_prompt.md</span>
+        </div>
+        <p class="settings-description" style="font-size: 0.78rem; margin-bottom: 8px;">
+          Edit your Gemini system instruction &amp; template directly here (or in the markdown file). Changes apply automatically on the next video analysis.
+        </p>
+        <textarea id="inputGeminiPrompt" class="form-input mono-val" rows="6" style="font-size: 0.76rem; line-height: 1.4;"></textarea>
       </div>
 
       <div class="settings-actions">
